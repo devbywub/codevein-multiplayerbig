@@ -386,6 +386,40 @@ local function sendNativeCmd(cmd)
     local f = io.open(WIN64 .. "\\plugins\\CoopNative.cmd", "a")
     if f then f:write(cmd .. "\n"); f:close() end
 end
+local netTimeoutChecked = {}
+local function ensureNetTimeouts()
+    local drivers = FindAllOf("NetDriver") or {}
+    local snd = FindFirstOf("SteamNetDriver")
+    if valid(snd) then drivers[#drivers + 1] = snd end
+    for _, nd in ipairs(drivers) do
+        if valid(nd) then
+            local addr = try(function() return nd:GetAddress() end)
+            if addr and not netTimeoutChecked[addr] then
+                local ic = try(function() return nd.InitialConnectTimeout end)
+                local ct = try(function() return nd.ConnectionTimeout end)
+                local changed = false
+                if type(ic) == "number" and ic < 60 then
+                    pcall(function() nd.InitialConnectTimeout = 60.0 end)
+                    changed = true
+                end
+                if type(ct) == "number" and ct < 45 then
+                    pcall(function() nd.ConnectionTimeout = 45.0 end)
+                    changed = true
+                end
+                local ic2 = try(function() return nd.InitialConnectTimeout end)
+                local ct2 = try(function() return nd.ConnectionTimeout end)
+                if (type(ic2) == "number" and ic2 >= 60) and (type(ct2) == "number" and ct2 >= 45) then
+                    netTimeoutChecked[addr] = true
+                end
+                if changed then
+                    local dn = try(function() return nd:GetFName():ToString() end) or "NetDriver"
+                    log(string.format("net timeout: %s InitialConnectTimeout %s -> %s, ConnectionTimeout %s -> %s",
+                        dn, tostring(ic), tostring(ic2), tostring(ct), tostring(ct2)))
+                end
+            end
+        end
+    end
+end
 local function ensureGameSessionCap(want)
     local gs = FindFirstOf("AppGameSession") or FindFirstOf("GameSession")
     if not valid(gs) then return end
@@ -472,7 +506,20 @@ local function applyPassword()
 end
 
 local stateLoaded, sigLogged, wasSearching, versionAt = false, false, false, nil
-local discordJoinPending, discordJoinHost, discordJoinUntil = false, nil, 0
+local discordJoinPending, discordJoinHost, discordJoinUntil, discordJoinTries = false, nil, 0, 0
+local function clearDiscordJoin(reason, notice)
+    if not discordJoinPending then return end
+    discordJoinPending = false
+    discordJoinHost = nil
+    discordJoinUntil = 0
+    discordJoinTries = 0
+    sendNativeCmd("clearjoin")
+    if reason then log("discord invite: " .. reason) end
+    if notice then
+        local nf = io.open(WIN64 .. "\\plugins\\CoopNative.discordnotice", "w")
+        if nf then nf:write(notice .. "\n"); nf:close() end
+    end
+end
 local function checkDiscordJoin(now)
     local p = WIN64 .. "\\plugins\\CoopNative.discordjoin"
     local f = io.open(p, "r")
@@ -482,24 +529,31 @@ local function checkDiscordJoin(now)
     local hn = line:match("^([^|]+)") or "Host"
     discordJoinPending = true
     discordJoinHost = hn
-    discordJoinUntil = now + 90
-    guestSticky = true
+    discordJoinUntil = now + 25
+    discordJoinTries = 0
     hostSticky = false
     savedHost = hn
     lastSearch = 0
-    log("discord invite: received join request for " .. hn .. " -> triggering automatic search & join")
+    log("discord invite: received join request for " .. hn .. " -> searching (max 3 tries)")
 end
 local function tick()
     readConfig()
     pcall(applyPassword)
+    pcall(ensureNetTimeouts)
     if cfg.enabled == "0" then allowSend = false; return end
     local s = snapshot()
     if not s then return end
     local now = os.time()
     pcall(checkDiscordJoin, now)
-    if discordJoinPending and (s.multi or now > discordJoinUntil) then
-        if s.multi then log("discord invite: connected to co-op session") end
-        discordJoinPending = false
+    if discordJoinPending then
+        if s.multi then
+            clearDiscordJoin("connected to co-op session")
+        elseif s.created then
+            clearDiscordJoin("stopped (started hosting)")
+        elseif now > discordJoinUntil or (discordJoinTries >= 3 and not s.searching and now - lastSearch >= 3) then
+            clearDiscordJoin("timed out after " .. tostring(discordJoinTries) .. " attempt(s)",
+                "Discord: No lobby found (check host signal & Network Settings)")
+        end
     end
 
     local me = (not stateLoaded and cfg.remember == "1") and localName() or nil
@@ -610,9 +664,10 @@ local function tick()
         if calmSince then calmSince = now end
     end
     if discordJoinPending and s.authority and not s.multi and not s.created and not s.searching and isCalm(s) then
-        if now - lastSearch >= 5 then
+        if discordJoinTries < 3 and now - lastSearch >= 6 then
             lastSearch = now
-            log("discord invite: searching for " .. tostring(discordJoinHost) .. "'s lobby -> Event_FindAndJoinSession")
+            discordJoinTries = discordJoinTries + 1
+            log("discord invite: searching for " .. tostring(discordJoinHost) .. "'s lobby (try " .. discordJoinTries .. "/3) -> Event_FindAndJoinSession")
             callWithCaller("Event_FindAndJoinSession", function(c) s.gi:Event_FindAndJoinSession(c) end)
         end
         return

@@ -874,6 +874,65 @@ namespace CodeVeinCoopInstaller
             if (File.Exists(srcIni)) File.Copy(srcIni, dstIni, true);
             Invoke(new Action(() => ApplySettingsToIni(dstIni)));
             Log("Applied settings to seamless_coop_settings.ini");
+
+            EnsureEngineNetTimeouts();
+        }
+
+        private void EnsureEngineNetTimeouts()
+        {
+            try
+            {
+                string cfgDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"CodeVein\Saved\Config\WindowsNoEditor");
+                Directory.CreateDirectory(cfgDir);
+                string engPath = Path.Combine(cfgDir, "Engine.ini");
+                string text = File.Exists(engPath) ? File.ReadAllText(engPath) : "";
+                string[] sections = new[] { "[/Script/OnlineSubsystemSteam.SteamNetDriver]", "[/Script/OnlineSubsystemUtils.IpNetDriver]" };
+                bool changed = false;
+                var lines = text.Length > 0 ? text.Replace("\r\n", "\n").Split('\n').ToList() : new List<string>();
+                foreach (string sec in sections)
+                {
+                    int idx = lines.FindIndex(l => l.Trim().Equals(sec, StringComparison.OrdinalIgnoreCase));
+                    if (idx < 0)
+                    {
+                        if (lines.Count > 0 && lines[lines.Count - 1].Trim().Length > 0) lines.Add("");
+                        lines.Add(sec);
+                        lines.Add("InitialConnectTimeout=60.0");
+                        lines.Add("ConnectionTimeout=45.0");
+                        changed = true;
+                    }
+                    else
+                    {
+                        int end = idx + 1;
+                        while (end < lines.Count && !lines[end].TrimStart().StartsWith("[")) end++;
+                        bool hasIc = false, hasCt = false;
+                        for (int j = idx + 1; j < end; j++)
+                        {
+                            string tr = lines[j].Trim();
+                            if (tr.StartsWith("InitialConnectTimeout=", StringComparison.OrdinalIgnoreCase))
+                            {
+                                hasIc = true;
+                                if (!tr.Equals("InitialConnectTimeout=60.0", StringComparison.OrdinalIgnoreCase)) { lines[j] = "InitialConnectTimeout=60.0"; changed = true; }
+                            }
+                            else if (tr.StartsWith("ConnectionTimeout=", StringComparison.OrdinalIgnoreCase))
+                            {
+                                hasCt = true;
+                                if (!tr.Equals("ConnectionTimeout=45.0", StringComparison.OrdinalIgnoreCase)) { lines[j] = "ConnectionTimeout=45.0"; changed = true; }
+                            }
+                        }
+                        if (!hasIc) { lines.Insert(end++, "InitialConnectTimeout=60.0"); changed = true; }
+                        if (!hasCt) { lines.Insert(end++, "ConnectionTimeout=45.0"); changed = true; }
+                    }
+                }
+                if (changed)
+                {
+                    File.WriteAllText(engPath, string.Join("\r\n", lines) + "\r\n", Encoding.ASCII);
+                    Log("Updated Engine.ini network timeouts (InitialConnectTimeout=60s, ConnectionTimeout=45s)");
+                }
+            }
+            catch (Exception ex)
+            {
+                Log("Warning: could not update Engine.ini timeouts: " + ex.Message);
+            }
         }
 
         private void EnsureModsTxt(string modsTxtPath)

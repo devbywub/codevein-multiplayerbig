@@ -3189,6 +3189,8 @@ static void run_command(char *buf);
 static void chestbtn_cmd(const char *args);
 static void fcbcguard_cmd(uintptr_t a);
 static int g_tg_ini;   // table_guard=1
+static volatile LONG g_dc_join_numv;
+static volatile ULONGLONG g_dc_join_until;
 static void trait_scan(void);
 static void run_commands(void) {
     char path[MAX_PATH], work[MAX_PATH];
@@ -3426,6 +3428,9 @@ static void run_command(char *buf) {
         LONG open = atoi(buf + 10) ? 1 : 0;
         if (InterlockedExchange(&g_lobby_want_open, open) != open)
             logf_("lobby slots: host lobby %s (max_players=%ld)", open ? "open for more guests" : "closed / full", g_max_players);
+    } else if (strcmp(buf, "clearjoin") == 0) {
+        InterlockedExchange(&g_dc_join_numv, 0);
+        g_dc_join_until = 0;
     } else if (strncmp(buf, "restui ", 7) == 0) {
         LONG on = buf[7] == '1', host = strstr(buf, "host") != NULL;
         if (on != g_restui_on || host != g_restui_host) logf_("restoration list %s%s", on ? "open" : "closed", on ? (host ? " (we host, guests here)" : " (we are a guest)") : "");
@@ -4083,8 +4088,6 @@ static volatile LONG g_lp_created_lobby;
 static volatile int g_lp_s_num = -1, g_lp_s_lim = -1;
 static char g_pl_num[16];
 static volatile LONG g_pl_numv;
-static volatile LONG g_dc_join_numv;
-static volatile ULONGLONG g_dc_join_until;
 static const char *lp_small_num_str(int v) {
     static const char *const tbl[10] = { "0", "1", "2", "3", "4", "5", "6", "7", "8", "9" };
     if (v < 0) v = 0; if (v > 9) v = 9;
@@ -7848,7 +7851,7 @@ static DWORD WINAPI dc_thread(LPVOID unused) {
                         long num = strtol(tok_num, NULL, 10);
                         if (num >= 10000000L && num <= 99999998L) {
                             InterlockedExchange(&g_dc_join_numv, (LONG)num);
-                            g_dc_join_until = GetTickCount64() + 120000ULL;
+                            g_dc_join_until = GetTickCount64() + 45000ULL;
                         }
                         char out[160], nmsg[160];
                         const char *hn = (tok_host && *tok_host) ? tok_host : "Host";
