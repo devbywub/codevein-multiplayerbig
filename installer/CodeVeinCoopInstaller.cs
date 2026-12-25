@@ -867,6 +867,7 @@ namespace CodeVeinCoopInstaller
                 if (Directory.Exists(mp)) File.WriteAllText(Path.Combine(mp, "enabled.txt"), "");
             }
             EnsureModsTxt(Path.Combine(modsPath, "mods.txt"));
+            EnsureUe4ssSettings(Path.Combine(win64, @"ue4ss\UE4SS-settings.ini"));
 
             // Install template seamless_coop_settings.ini then apply user's UI settings
             string dstIni = Path.Combine(win64, "seamless_coop_settings.ini");
@@ -933,6 +934,51 @@ namespace CodeVeinCoopInstaller
             {
                 Log("Warning: could not update Engine.ini timeouts: " + ex.Message);
             }
+        }
+
+        private void EnsureUe4ssSettings(string iniPath)
+        {
+            if (!File.Exists(iniPath)) return;
+            try
+            {
+                var lines = File.ReadAllLines(iniPath).ToList();
+                bool changed = false;
+                bool hasHookLoadMap = false;
+                for (int i = 0; i < lines.Count; i++)
+                {
+                    string t = lines[i].Trim();
+                    if (Regex.IsMatch(t, @"^HookLoadMap\s*=", RegexOptions.IgnoreCase))
+                    {
+                        hasHookLoadMap = true;
+                        if (!Regex.IsMatch(t, @"^HookLoadMap\s*=\s*0$", RegexOptions.IgnoreCase)) { lines[i] = "HookLoadMap = 0"; changed = true; }
+                    }
+                    else if (Regex.IsMatch(t, @"^bUseUObjectArrayCache\s*=", RegexOptions.IgnoreCase))
+                    {
+                        if (!Regex.IsMatch(t, @"^bUseUObjectArrayCache\s*=\s*false$", RegexOptions.IgnoreCase)) { lines[i] = "bUseUObjectArrayCache = false"; changed = true; }
+                    }
+                    else if (Regex.IsMatch(t, @"^ConsoleEnabled\s*=", RegexOptions.IgnoreCase))
+                    {
+                        if (!Regex.IsMatch(t, @"^ConsoleEnabled\s*=\s*0$", RegexOptions.IgnoreCase)) { lines[i] = "ConsoleEnabled = 0"; changed = true; }
+                    }
+                    else if (Regex.IsMatch(t, @"^GuiConsoleEnabled\s*=", RegexOptions.IgnoreCase))
+                    {
+                        if (!Regex.IsMatch(t, @"^GuiConsoleEnabled\s*=\s*0$", RegexOptions.IgnoreCase)) { lines[i] = "GuiConsoleEnabled = 0"; changed = true; }
+                    }
+                }
+                if (!hasHookLoadMap)
+                {
+                    int idx = lines.FindIndex(l => l.Trim().Equals("[Hooks]", StringComparison.OrdinalIgnoreCase));
+                    if (idx >= 0) lines.Insert(idx + 1, "HookLoadMap = 0");
+                    else { lines.Add(""); lines.Add("[Hooks]"); lines.Add("HookLoadMap = 0"); }
+                    changed = true;
+                }
+                if (changed)
+                {
+                    File.WriteAllLines(iniPath, lines, Encoding.ASCII);
+                    Log("Updated UE4SS-settings.ini (HookLoadMap = 0, bUseUObjectArrayCache = false)");
+                }
+            }
+            catch (Exception ex) { Log("Warning: could not patch UE4SS-settings.ini: " + ex.Message); }
         }
 
         private void EnsureModsTxt(string modsTxtPath)
@@ -1035,6 +1081,7 @@ namespace CodeVeinCoopInstaller
                                     else CopyDirectory(d, Path.Combine(dstU, dn));
                                 }
                                 EnsureModsTxt(Path.Combine(dstU, @"Mods\mods.txt"));
+                                EnsureUe4ssSettings(Path.Combine(dstU, "UE4SS-settings.ini"));
                                 Log("Installed UE4SS automatically.");
                             }
                         }
