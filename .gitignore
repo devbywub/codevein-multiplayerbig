@@ -1,0 +1,4 @@
+# Release bundles & local UE4SS staging (distributed via GitHub Releases)
+friends_bundle/
+*.zip
+*.log

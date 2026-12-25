@@ -1,0 +1,7 @@
+enabled=1
+host=auto
+guest=auto
+max_players=3
+sessiondiag=0
+remember=0
+versioncheck=0
