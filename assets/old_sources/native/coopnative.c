@@ -7831,13 +7831,20 @@ static DWORD WINAPI dc_thread(LPVOID unused) {
             if (op == 1) {
                 char evt[48] = "";
                 if (!dc_json_find_str(rx, "evt", evt, sizeof evt)) continue;
+                if (strcmp(evt, "ERROR") == 0) {
+                    char emsg[200] = "";
+                    dc_json_find_str(rx, "message", emsg, sizeof emsg);
+                    logf_("discord: ERROR from client: %s (raw: %.220s)", emsg[0] ? emsg : "unknown", rx);
+                    continue;
+                }
                 if (strcmp(evt, "ACTIVITY_JOIN") == 0) {
                     char secret[256] = "";
-                    if (dc_json_find_str(rx, "secret", secret, sizeof secret) && strncmp(secret, "cv3p|", 5) == 0) {
+                    if (dc_json_find_str(rx, "secret", secret, sizeof secret) && (strncmp(secret, "cv3p-", 5) == 0 || strncmp(secret, "cv3p|", 5) == 0)) {
+                        char sep = secret[4];
                         char tmp[256]; snprintf(tmp, sizeof tmp, "%s", secret + 5);
                         char *tok_num = tmp;
-                        char *tok_host = strchr(tok_num, '|');
-                        if (tok_host) { *tok_host++ = 0; char *tok_end = strchr(tok_host, '|'); if (tok_end) *tok_end = 0; }
+                        char *tok_host = strchr(tok_num, sep);
+                        if (tok_host) { *tok_host++ = 0; char *tok_end = strchr(tok_host, sep); if (tok_end) *tok_end = 0; }
                         long num = strtol(tok_num, NULL, 10);
                         if (num >= 10000000L && num <= 99999998L) {
                             InterlockedExchange(&g_dc_join_numv, (LONG)num);
@@ -7930,9 +7937,9 @@ static DWORD WINAPI dc_thread(LPVOID unused) {
                 if (hlob) snprintf(party_id, sizeof party_id, "cv3p_%llu", hlob);
                 else if (grp_num) snprintf(party_id, sizeof party_id, "cv3p_g%ld", (long)grp_num);
                 else snprintf(party_id, sizeof party_id, "cv3p_%s", htok);
-                snprintf(party_json, sizeof party_json, ",\"party\":{\"id\":\"%s\",\"size\":[%d,%d]}", party_id, count, maxp);
+                snprintf(party_json, sizeof party_json, ",\"party\":{\"id\":\"%s\",\"size\":[%d,%d],\"privacy\":1},\"instance\":true", party_id, count, maxp);
                 if (joinable) {
-                    snprintf(secret, sizeof secret, "cv3p|%ld|%s|%s", (long)grp_num, htok, party_id);
+                    snprintf(secret, sizeof secret, "cv3p-%ld-%s-%s", (long)grp_num, htok, party_id);
                     snprintf(sec_json, sizeof sec_json, ",\"secrets\":{\"join\":\"%s\"}", secret);
                 }
             }
@@ -7943,6 +7950,7 @@ static DWORD WINAPI dc_thread(LPVOID unused) {
             if (dc_send_frame(pipe, 1, payload)) {
                 snprintf(last_sig, sizeof last_sig, "%s", sig);
                 push_at = now;
+                logf_("discord: SET_ACTIVITY %s (%d/%d, joinable=%d)", mode, count, maxp, joinable);
             } else {
                 CloseHandle(pipe); pipe = INVALID_HANDLE_VALUE;
                 logf_("discord: SET_ACTIVITY write failed -> reconnecting");
