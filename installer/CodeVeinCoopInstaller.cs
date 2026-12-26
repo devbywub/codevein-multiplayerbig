@@ -19,8 +19,8 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("CodeVein Seamless Co-op Community")]
 [assembly: AssemblyProduct("Code Vein Seamless Co-op 3P")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 CodeVein Seamless Co-op")]
-[assembly: AssemblyVersion("1.0.11.0")]
-[assembly: AssemblyFileVersion("1.0.11.0")]
+[assembly: AssemblyVersion("1.0.17.0")]
+[assembly: AssemblyFileVersion("1.0.17.0")]
 
 namespace CodeVeinCoopInstaller
 {
@@ -208,10 +208,10 @@ namespace CodeVeinCoopInstaller
 
         private TextBox txtGamePath, txtRepo, txtBranch, txtPassword, txtDiscordId, txtPartyKey, txtUnstuckKey;
         private ComboBox cmbMaxPlayers;
-        private CheckBox chkTeleportVote, chkMemoryVote, chkPartnerVote, chkSharedRewards, chkGuestProgress, chkDiscordOn;
+        private CheckBox chkTeleportVote, chkMemoryVote, chkPartnerVote, chkSharedRewards, chkGuestProgress, chkDiscordOn, chkCustomJukebox;
         private PillBadge badgeStatus;
         private Label lblGameDetect, lblVersionInfo;
-        private ModernButton btnBrowse, btnCheckUpdate, btnInstallOnline, btnInstallLocal, btnSaveSettings, btnUninstall, btnLaunch, btnDiscordHelp;
+        private ModernButton btnBrowse, btnCheckUpdate, btnInstallOnline, btnInstallLocal, btnSaveSettings, btnUninstall, btnLaunch, btnDiscordHelp, btnOpenJukebox;
         private CrimsonProgressBar progressBar;
         private TextBox txtLog;
         private bool busy;
@@ -221,9 +221,9 @@ namespace CodeVeinCoopInstaller
         public MainForm()
         {
             Text = "Code Vein Seamless Co-op 3P — Launcher & Updater";
-            Size = new Size(760, 760);
-            MinimumSize = new Size(760, 760);
-            MaximumSize = new Size(760, 760);
+            Size = new Size(760, 792);
+            MinimumSize = new Size(760, 792);
+            MaximumSize = new Size(760, 792);
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = BgDark;
             ForeColor = TextLight;
@@ -320,7 +320,7 @@ namespace CodeVeinCoopInstaller
             y += 104;
 
             // Card 3: Co-op & Discord Settings
-            var cardSet = MakeCard(20, y, 704, 178, "03 · CO-OP & DISCORD SETTINGS (saved to seamless_coop_settings.ini)");
+            var cardSet = MakeCard(20, y, 704, 210, "03 · CO-OP & DISCORD SETTINGS (saved to seamless_coop_settings.ini)");
 
             var l1 = MakeMutedLabel("Max Players:", 16, 36);
             cmbMaxPlayers = new ComboBox
@@ -360,9 +360,13 @@ namespace CodeVeinCoopInstaller
             chkSharedRewards = MakeCheck("Shared Boss Rewards", 392, 110, true);
             chkGuestProgress = MakeCheck("Guest Story Progress", 554, 110, true);
 
+            chkCustomJukebox = MakeCheck("Custom Home Base Jukebox (optional — drop .mp3/.wav in Win64\\Jukebox)", 18, 144, false);
+            btnOpenJukebox = MakeButton("Open Jukebox Folder", 544, 139, 144, 26, BtnDark, BtnDarkHover);
+            btnOpenJukebox.Click += (s, e) => OpenJukeboxFolder();
+
             var lblTip = new Label
             {
-                Location = new Point(16, 144),
+                Location = new Point(16, 178),
                 Size = new Size(672, 22),
                 Font = new Font("Segoe UI", 8.2f),
                 ForeColor = TextMuted,
@@ -374,10 +378,11 @@ namespace CodeVeinCoopInstaller
             {
                 l1, cmbMaxPlayers, l2, txtPassword, l3, txtPartyKey, l4, txtUnstuckKey,
                 l5, txtDiscordId, btnDiscordHelp, chkDiscordOn,
-                chkTeleportVote, chkMemoryVote, chkPartnerVote, chkSharedRewards, chkGuestProgress, lblTip
+                chkTeleportVote, chkMemoryVote, chkPartnerVote, chkSharedRewards, chkGuestProgress,
+                chkCustomJukebox, btnOpenJukebox, lblTip
             });
             Controls.Add(cardSet);
-            y += 190;
+            y += 222;
 
             // Primary Action Buttons Row
             btnInstallOnline = MakeButton("Install / Update from GitHub", 20, y, 220, 40, AccentRed, AccentRedHover);
@@ -700,6 +705,71 @@ namespace CodeVeinCoopInstaller
             if (map.TryGetValue("partner_vote", out v)) chkPartnerVote.Checked = !v.Equals("off", StringComparison.OrdinalIgnoreCase);
             if (map.TryGetValue("shared_boss_rewards", out v)) chkSharedRewards.Checked = !v.Equals("off", StringComparison.OrdinalIgnoreCase);
             if (map.TryGetValue("guest_story_progress", out v)) chkGuestProgress.Checked = !v.Equals("off", StringComparison.OrdinalIgnoreCase);
+            string jbEn = Path.Combine(txtGamePath.Text.Trim(), @"ue4ss\Mods\CoopJukebox\enabled.txt");
+            chkCustomJukebox.Checked = File.Exists(jbEn);
+        }
+
+        private void EnsureJukeboxFolder(string win64)
+        {
+            string jbDir = Path.Combine(win64, "Jukebox");
+            Directory.CreateDirectory(jbDir);
+            string jbIni = Path.Combine(jbDir, "jukebox.ini");
+            if (!File.Exists(jbIni))
+            {
+                File.WriteAllText(jbIni,
+                    "[Jukebox]\r\n" +
+                    "; Volume for custom Home Base Jukebox music (0 to 100)\r\n" +
+                    "volume = 40\r\n" +
+                    "; 1 = 3D spatial falloff around the Jukebox, 0 = constant volume everywhere in Home Base\r\n" +
+                    "spatial_3d = 1\r\n" +
+                    "; 1 = shuffle playlist randomly, 0 = alphabetical order\r\n" +
+                    "shuffle = 0\r\n" +
+                    "; 1 = auto-start music when entering Home Base, 0 = only play when you interact with the Jukebox\r\n" +
+                    "autoplay = 0\r\n",
+                    Encoding.ASCII);
+            }
+            string jbReadme = Path.Combine(jbDir, "README.txt");
+            if (!File.Exists(jbReadme))
+            {
+                File.WriteAllText(jbReadme,
+                    "Code Vein Custom Home Base Jukebox\r\n" +
+                    "==================================\r\n\r\n" +
+                    "1. Drop any .mp3, .wav, or .wma songs into this folder (Win64\\Jukebox\\).\r\n" +
+                    "2. Make sure 'Custom Home Base Jukebox' is checked in the Installer (click Save Settings).\r\n" +
+                    "3. Walk up to the Jukebox in Home Base and interact to play your custom playlist!\r\n" +
+                    "   - Press PageDown inside Home Base to skip to the next track anytime.\r\n" +
+                    "   - Edit jukebox.ini to change volume, 3D falloff, shuffle, or autoplay.\r\n" +
+                    "   - Leave this folder empty to keep the original Code Vein Jukebox music.\r\n",
+                    Encoding.ASCII);
+            }
+        }
+
+        private void OpenJukeboxFolder()
+        {
+            string w = txtGamePath.Text.Trim();
+            if (!IsValidWin64(w)) { MessageBox.Show("Please select a valid Code Vein Win64 folder first.", "Invalid Folder", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+            EnsureJukeboxFolder(w);
+            OpenUrl(Path.Combine(w, "Jukebox"));
+        }
+
+        private void ApplyOptionalJukeboxState(string win64, bool enabled)
+        {
+            string jbMod = Path.Combine(win64, @"ue4ss\Mods\CoopJukebox");
+            string jbEn = Path.Combine(jbMod, "enabled.txt");
+            if (Directory.Exists(jbMod))
+            {
+                if (enabled)
+                {
+                    File.WriteAllText(jbEn, "");
+                    EnsureJukeboxFolder(win64);
+                }
+                else if (File.Exists(jbEn))
+                {
+                    File.Delete(jbEn);
+                }
+            }
+            string modsTxt = Path.Combine(win64, @"ue4ss\Mods\mods.txt");
+            if (File.Exists(modsTxt)) EnsureModsTxt(modsTxt, enabled);
         }
 
         private void ApplySettingsToIni(string iniPath)
@@ -748,7 +818,8 @@ namespace CodeVeinCoopInstaller
             if (!IsValidWin64(w)) { MessageBox.Show("Please select a valid Code Vein Win64 folder first.", "Invalid Folder", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
             string iniPath = Path.Combine(w, "seamless_coop_settings.ini");
             ApplySettingsToIni(iniPath);
-            Log("Saved settings to " + iniPath);
+            ApplyOptionalJukeboxState(w, chkCustomJukebox.Checked);
+            Log("Saved settings to " + iniPath + (chkCustomJukebox.Checked ? " (Custom Home Base Jukebox: ON)" : " (Custom Home Base Jukebox: OFF)"));
             MessageBox.Show("Settings saved!", "Saved", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
 
@@ -954,6 +1025,9 @@ namespace CodeVeinCoopInstaller
                 CopyDirectory(Path.Combine(oldSrc, @"mods\" + m), Path.Combine(stageDir, @"ue4ss\Mods\" + m));
                 File.WriteAllText(Path.Combine(stageDir, @"ue4ss\Mods\" + m + @"\enabled.txt"), "");
             }
+            string jbSrc = Path.Combine(oldSrc, @"mods\CoopJukebox");
+            if (Directory.Exists(jbSrc))
+                CopyDirectory(jbSrc, Path.Combine(stageDir, @"ue4ss\Mods\CoopJukebox"));
             return stageDir;
         }
 
@@ -1006,7 +1080,8 @@ namespace CodeVeinCoopInstaller
                         string mn = Path.GetFileName(md);
                         bool isCoop = mn.Equals("CoopProbe", StringComparison.OrdinalIgnoreCase) ||
                                       mn.Equals("CoopSeamless", StringComparison.OrdinalIgnoreCase) ||
-                                      mn.Equals("CoopProgress", StringComparison.OrdinalIgnoreCase);
+                                      mn.Equals("CoopProgress", StringComparison.OrdinalIgnoreCase) ||
+                                      mn.Equals("CoopJukebox", StringComparison.OrdinalIgnoreCase);
                         if (isCoop || !Directory.Exists(Path.Combine(modsDst, mn)))
                         {
                             CopyDirectory(md, Path.Combine(modsDst, mn));
@@ -1040,14 +1115,17 @@ namespace CodeVeinCoopInstaller
                 CopyDirectory(srcExtra, Path.Combine(dstPlugins, "Emotes"));
             }
 
-            // Ensure enabled.txt on all 3 Coop mods and disable ConsoleEnablerMod in mods.txt to prevent F10 collision
+            // Ensure enabled.txt on all 3 Coop mods and apply optional CoopJukebox state (unchecked by default)
             string modsPath = Path.Combine(win64, @"ue4ss\Mods");
             foreach (string m in new[] { "CoopProbe", "CoopSeamless", "CoopProgress" })
             {
                 string mp = Path.Combine(modsPath, m);
                 if (Directory.Exists(mp)) File.WriteAllText(Path.Combine(mp, "enabled.txt"), "");
             }
-            EnsureModsTxt(Path.Combine(modsPath, "mods.txt"));
+            bool jbOn = false;
+            Invoke(new Action(() => jbOn = chkCustomJukebox.Checked));
+            ApplyOptionalJukeboxState(win64, jbOn);
+            EnsureModsTxt(Path.Combine(modsPath, "mods.txt"), jbOn);
             EnsureUe4ssSettings(Path.Combine(win64, @"ue4ss\UE4SS-settings.ini"));
 
             // Install template seamless_coop_settings.ini then apply user's UI settings
@@ -1162,19 +1240,20 @@ namespace CodeVeinCoopInstaller
             catch (Exception ex) { Log("Warning: could not patch UE4SS-settings.ini: " + ex.Message); }
         }
 
-        private void EnsureModsTxt(string modsTxtPath)
+        private void EnsureModsTxt(string modsTxtPath, bool jukeboxEnabled = false)
         {
+            string jbLine = "CoopJukebox : " + (jukeboxEnabled ? "1" : "0");
             if (!File.Exists(modsTxtPath))
             {
                 File.WriteAllText(modsTxtPath,
                     "CheatManagerEnablerMod : 1\r\nConsoleCommandsMod : 1\r\nConsoleEnablerMod : 0\r\n" +
                     "SplitScreenMod : 0\r\nLineTraceMod : 0\r\nBPML_GenericFunctions : 1\r\nBPModLoaderMod : 1\r\n" +
-                    "CoopSeamless : 1\r\nCoopProbe : 1\r\nCoopProgress : 1\r\n\r\n; Built-in keybinds, do not move up!\r\nKeybinds : 1\r\n",
+                    "CoopSeamless : 1\r\nCoopProbe : 1\r\nCoopProgress : 1\r\n" + jbLine + "\r\n\r\n; Built-in keybinds, do not move up!\r\nKeybinds : 1\r\n",
                     Encoding.ASCII);
                 return;
             }
             var lines = File.ReadAllLines(modsTxtPath).ToList();
-            bool hasS = false, hasP = false, hasPr = false;
+            bool hasS = false, hasP = false, hasPr = false, hasJb = false;
             for (int i = 0; i < lines.Count; i++)
             {
                 string t = lines[i].Trim();
@@ -1182,12 +1261,14 @@ namespace CodeVeinCoopInstaller
                 if (Regex.IsMatch(t, @"^CoopSeamless\s*:", RegexOptions.IgnoreCase)) { lines[i] = "CoopSeamless : 1"; hasS = true; }
                 if (Regex.IsMatch(t, @"^CoopProbe\s*:", RegexOptions.IgnoreCase)) { lines[i] = "CoopProbe : 1"; hasP = true; }
                 if (Regex.IsMatch(t, @"^CoopProgress\s*:", RegexOptions.IgnoreCase)) { lines[i] = "CoopProgress : 1"; hasPr = true; }
+                if (Regex.IsMatch(t, @"^CoopJukebox\s*:", RegexOptions.IgnoreCase)) { lines[i] = jbLine; hasJb = true; }
             }
             int kbIdx = lines.FindIndex(l => Regex.IsMatch(l.Trim(), @"^Keybinds\s*:", RegexOptions.IgnoreCase));
             int ins = kbIdx >= 0 ? kbIdx : lines.Count;
             if (!hasS) lines.Insert(ins++, "CoopSeamless : 1");
             if (!hasP) lines.Insert(ins++, "CoopProbe : 1");
             if (!hasPr) lines.Insert(ins++, "CoopProgress : 1");
+            if (!hasJb) lines.Insert(ins++, jbLine);
             File.WriteAllLines(modsTxtPath, lines, Encoding.ASCII);
         }
 
@@ -1300,7 +1381,7 @@ namespace CodeVeinCoopInstaller
                     Path.Combine(w, @"plugins\CoopRepoVersion.txt")
                 };
                 foreach (string f in files) if (File.Exists(f)) File.Delete(f);
-                foreach (string m in new[] { "CoopProbe", "CoopSeamless" })
+                foreach (string m in new[] { "CoopProbe", "CoopSeamless", "CoopJukebox" })
                 {
                     string d = Path.Combine(w, @"ue4ss\Mods\" + m);
                     if (Directory.Exists(d)) Directory.Delete(d, true);

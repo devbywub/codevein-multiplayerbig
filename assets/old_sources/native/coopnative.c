@@ -3343,6 +3343,7 @@ static void tp_tokens(int free_guest) {
 // other (menuclass / restclass). Now Lua appends one command per line; the file is renamed before reading (a writer appending
 // at that moment starts a new file) and every line is run in order.
 #include "coop_emotes.h"
+#include "coop_jukebox.h"
 
 static void run_command(char *buf);
 static void chestbtn_cmd(const char *args);
@@ -8674,6 +8675,7 @@ static DWORD WINAPI worker(LPVOID unused) {
         read_settings();
         run_commands();
         em_audio_tick_worker();
+        jb_tick_worker();
         if (g_seats_on) head_read();
         if (g_fade_hold && GetTickCount64() - g_fade_hold_at > 120000)   /* last resort (teleport gate caps itself at 110 s) */ { g_fade_release_ctx = 0; InterlockedExchange(&g_fade_release_pending, 1); g_fade_hold_at = GetTickCount64(); }
         guest_memory_watch();
