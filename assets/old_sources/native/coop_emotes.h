@@ -204,6 +204,7 @@ static volatile LONG g_em_active_n = 0;
 static volatile LONG g_em_hooked = 0;
 static volatile LONG g_em_audio_on = 1;
 static volatile LONG g_em_volume = 25; // 0..100 (default 25% so music balances cleanly with game SFX)
+static volatile LONG g_em_vol_dirty = 0; // set by any thread; applied on worker thread that owns MCI alias!
 
 // Bone-map cache keyed by USkeletalMeshComponent* (populated by Lua "emotebones <meshHex> i0,i1,...")
 #define EM_BMAP_CACHE 16
@@ -274,18 +275,75 @@ static void em_audio_stop(void) {
     }
     LeaveCriticalSection(&g_em_audio_cs);
 }
-static void em_audio_set_volume(int vol) {
+// Helper: persist emote_volume to CoopNative.ini & seamless_coop_settings.ini
+static void em_persist_volume_file(const char *path, const char *key, int vol, const char *sep) {
+    FILE *rf = _fsopen(path, "rb", _SH_DENYNO);
+    if (!rf) return;
+    char *buf = (char *)malloc(32768);
+    if (!buf) { fclose(rf); return; }
+    size_t nr = fread(buf, 1, 32767, rf);
+    buf[nr] = 0;
+    fclose(rf);
+    char *out = (char *)malloc(33000);
+    if (!out) { free(buf); return; }
+    size_t o = 0, kl = strlen(key);
+    int replaced = 0;
+    char *p = buf;
+    while (*p) {
+        char *e = strpbrk(p, "\r\n");
+        size_t len = e ? (size_t)(e - p) : strlen(p);
+        const char *q = p;
+        while (q < p + len && (*q == ' ' || *q == '\t')) q++;
+        if ((size_t)(p + len - q) > kl && _strnicmp(q, key, kl) == 0) {
+            const char *v = q + kl;
+            while (v < p + len && (*v == ' ' || *v == '\t')) v++;
+            if (v < p + len && *v == '=') {
+                o += (size_t)snprintf(out + o, 32900 - o, "%s%s%d\r\n", key, sep, vol);
+                replaced = 1;
+                p = e ? (*e == '\r' && e[1] == '\n' ? e + 2 : e + 1) : p + len;
+                continue;
+            }
+        }
+        if (o + len + 4 < 32900) {
+            memcpy(out + o, p, len); o += len;
+            out[o++] = '\r'; out[o++] = '\n';
+        }
+        p = e ? (*e == '\r' && e[1] == '\n' ? e + 2 : e + 1) : p + len;
+    }
+    if (!replaced && o + 40 < 32900) o += (size_t)snprintf(out + o, 32900 - o, "%s%s%d\r\n", key, sep, vol);
+    FILE *wf = fopen(path, "wb");
+    if (wf) { fwrite(out, 1, o, wf); fclose(wf); }
+    free(buf); free(out);
+}
+
+static void em_audio_set_volume(int vol, int persist) {
     if (vol < 0) vol = 0; if (vol > 100) vol = 100;
     InterlockedExchange(&g_em_volume, (LONG)vol);
-    if (g_em_mci && g_em_audio_cs_init) {
-        EnterCriticalSection(&g_em_audio_cs);
-        if (g_em_audio_playing) {
-            char cmd[96];
-            snprintf(cmd, sizeof cmd, "setaudio cv_emote_bgm volume to %d", vol * 10);
-            g_em_mci(cmd, NULL, 0, NULL);
-        }
-        LeaveCriticalSection(&g_em_audio_cs);
+    // MCI aliases are thread-affine! Signal worker thread to apply setaudio on its own thread.
+    InterlockedExchange(&g_em_vol_dirty, 1);
+    if (persist) {
+        char p1[MAX_PATH + 32], p2[MAX_PATH + 64];
+        snprintf(p1, sizeof p1, "%sCoopNative.ini", g_dir);
+        snprintf(p2, sizeof p2, "%s..\\seamless_coop_settings.ini", g_dir);
+        em_persist_volume_file(p1, "emote_volume", vol, "=");
+        em_persist_volume_file(p2, "emote_volume", vol, " = ");
     }
+}
+
+// MUST be called on the worker thread (the same thread that called em_audio_play / mciSendStringA open!)
+static void em_audio_tick_worker(void) {
+    if (!InterlockedExchange(&g_em_vol_dirty, 0)) return;
+    if (!g_em_mci || !g_em_audio_cs_init) return;
+    int vol = (int)g_em_volume;
+    if (vol < 0) vol = 0; if (vol > 100) vol = 100;
+    EnterCriticalSection(&g_em_audio_cs);
+    if (g_em_audio_playing) {
+        char cmd[96];
+        snprintf(cmd, sizeof cmd, "setaudio cv_emote_bgm volume to %d", vol * 10);
+        DWORD rc = g_em_mci(cmd, NULL, 0, NULL);
+        logf_("emotes: live MCI volume -> %d%% (rc=%lu)", vol, (unsigned long)rc);
+    }
+    LeaveCriticalSection(&g_em_audio_cs);
 }
 static void em_audio_play(const char *filepath, int loop) {
     if (!g_em_audio_on || !filepath || !filepath[0]) return;

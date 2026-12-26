@@ -3596,7 +3596,7 @@ static void run_command(char *buf) {
         em_cmd_stop(buf + 9);
     } else if (strncmp(buf, "emotevol ", 9) == 0) {
         int v = atoi(buf + 9);
-        em_audio_set_volume(v);
+        em_audio_set_volume(v, 1);
         logf_("emotes: volume set to %d%%", (int)g_em_volume);
     } else if (strncmp(buf, "emotereload", 11) == 0) {
         em_scan_dir();
@@ -4093,78 +4093,77 @@ static void uk_poll_bind(uk_bind_t *b, const char *label, const char *fname, WOR
 }
 #include "coop_wheel.h"
 #include "coop_partyhud.h"
+#include "coop_partymenu.h"
 
 static DWORD WINAPI uk_thread(LPVOID unused) {
     (void)unused;
-    uk_bind_t binds[4];
+    uk_bind_t binds[5];
     memset(binds, 0, sizeof binds);
-    for (int i = 0; i < 4; i++) { strcpy(binds[i].cur, "-"); binds[i].was = 1; }
+    for (int i = 0; i < 5; i++) { strcpy(binds[i].cur, "-"); binds[i].was = 1; }
     int pads[4] = {0};
     ULONGLONG read_at = 0, scan_at = 0;
     pn_xget_fn xget = NULL;
     {
+        static const char *const clr[] = {
+            "CoopNative.unstuck", "CoopNative.partymenu", "CoopNative.emotemenu", "CoopNative.emoteopen",
+            "CoopNative.emotekey", "CoopNative.emotewheel", "CoopNative.partyhud", "CoopNative.partyopen",
+            "CoopNative.partyvol", "CoopNative.partydata", "CoopNative.partyaction"
+        };
         char sp[MAX_PATH + 40];
-        snprintf(sp, sizeof sp, "%sCoopNative.unstuck", g_dir);
-        DeleteFileA(sp);
-        snprintf(sp, sizeof sp, "%sCoopNative.partymenu", g_dir);
-        DeleteFileA(sp);
-        snprintf(sp, sizeof sp, "%sCoopNative.emotemenu", g_dir);
-        DeleteFileA(sp);
-        snprintf(sp, sizeof sp, "%sCoopNative.emoteopen", g_dir);
-        DeleteFileA(sp);
-        snprintf(sp, sizeof sp, "%sCoopNative.emotekey", g_dir);
-        DeleteFileA(sp);
-        snprintf(sp, sizeof sp, "%sCoopNative.emotewheel", g_dir);
-        DeleteFileA(sp);
-        snprintf(sp, sizeof sp, "%sCoopNative.partyhud", g_dir);
-        DeleteFileA(sp);
-        snprintf(sp, sizeof sp, "%sCoopNative.partyopen", g_dir);
-        DeleteFileA(sp);
-        snprintf(sp, sizeof sp, "%sCoopNative.partyvol", g_dir);
-        DeleteFileA(sp);
+        for (size_t i = 0; i < sizeof clr / sizeof clr[0]; i++) {
+            snprintf(sp, sizeof sp, "%s%s", g_dir, clr[i]);
+            DeleteFileA(sp);
+        }
     }
     ph_start();
     for (;;) {
-        int any_n = binds[0].n || binds[1].n || binds[2].n || binds[3].n;
-        Sleep(g_emw_open ? 16 : (any_n ? 25 : 500));
+        int any_n = binds[0].n || binds[1].n || binds[2].n || binds[3].n || binds[4].n;
+        Sleep((g_emw_open || g_pm_open) ? 16 : (any_n ? 25 : 500));
         ULONGLONG now = GetTickCount64();
         if (now - read_at >= 3000) {
             read_at = now;
             static char ini[INI_BUF_SIZE];
-            char uval[96] = "", pval[96] = "F10", eval[96] = "F7", egval[96] = "Gamepad_LeftShoulder+Gamepad_DPad_Down", vval[32] = "";
+            char uval[96] = "", pval[96] = "F10", pgval[96] = "Gamepad_LeftShoulder+Gamepad_DPad_Up";
+            char eval[96] = "F7", egval[96] = "Gamepad_LeftShoulder+Gamepad_DPad_Down", vval[32] = "";
             if (read_small_file("CoopNative.ini", ini, sizeof ini)) {
                 ini_find_val(ini, "unstuck_key", uval, sizeof uval);
                 if (!ini_find_val(ini, "party_menu_key", pval, sizeof pval)) strcpy(pval, "F10");
+                if (!ini_find_val(ini, "party_gamepad_key", pgval, sizeof pgval)) strcpy(pgval, "Gamepad_LeftShoulder+Gamepad_DPad_Up");
                 if (!ini_find_val(ini, "emote_menu_key", eval, sizeof eval)) strcpy(eval, "F7");
                 if (!ini_find_val(ini, "emote_gamepad_key", egval, sizeof egval)) strcpy(egval, "Gamepad_LeftShoulder+Gamepad_DPad_Down");
                 InterlockedExchange(&g_em_audio_on, ini_is_off(ini, "emote_audio") ? 0 : 1);
                 if (ini_find_val(ini, "emote_volume", vval, sizeof vval)) {
                     long vv = strtol(vval, NULL, 10);
-                    if (vv >= 0 && vv <= 100) InterlockedExchange(&g_em_volume, (LONG)vv);
+                    if (vv >= 0 && vv <= 100 && vv != g_em_volume) {
+                        InterlockedExchange(&g_em_volume, (LONG)vv);
+                        InterlockedExchange(&g_em_vol_dirty, 1);
+                    }
                 }
             }
             uk_parse_bind(&binds[0], "unstuck key", uval, &xget);
             uk_parse_bind(&binds[1], "party menu key", pval, &xget);
             uk_parse_bind(&binds[2], "emote menu key", eval, &xget);
             uk_parse_bind(&binds[3], "emote gamepad key", egval, &xget);
+            uk_parse_bind(&binds[4], "party gamepad key", pgval, &xget);
             scan_at = 0;
         }
-        if (!binds[0].n && !binds[1].n && !binds[2].n && !binds[3].n) continue;
+        if (!binds[0].n && !binds[1].n && !binds[2].n && !binds[3].n && !binds[4].n) continue;
         HWND fg = GetForegroundWindow(); DWORD pid = 0;
         if (fg) GetWindowThreadProcessId(fg, &pid);
         if (pid != GetCurrentProcessId()) {
-            for (int i = 0; i < 4; i++) binds[i].was = 1;
+            for (int i = 0; i < 5; i++) binds[i].was = 1;
             em_wheel_force_hide();
+            pm_force_hide();
             continue;
         }
         WORD btn = 0; BYTE lt = 0, rt = 0; SHORT lx = 0, ly = 0, rx = 0, ry = 0;
-        if (!xget && (binds[2].n || binds[3].n)) {
+        if (!xget && (binds[1].n || binds[2].n || binds[3].n || binds[4].n)) {
             HMODULE x = LoadLibraryA("xinput1_4.dll");
             if (!x) x = LoadLibraryA("xinput1_3.dll");
             if (!x) x = LoadLibraryA("xinput9_1_0.dll");
             if (x) xget = (pn_xget_fn)GetProcAddress(x, "XInputGetState");
         }
-        if ((binds[0].pad || binds[1].pad || binds[2].n || binds[3].n) && xget) {
+        if (xget) {
             if (now - scan_at > 3000) { scan_at = now; for (int i = 0; i < 4; i++) { pn_xstate s; pads[i] = xget((DWORD)i, &s) == 0; } }
             for (int i = 0; i < 4; i++) if (pads[i]) {
                 pn_xstate s;
@@ -4178,40 +4177,10 @@ static DWORD WINAPI uk_thread(LPVOID unused) {
             }
         }
         uk_poll_bind(&binds[0], "unstuck key", "CoopNative.unstuck", btn, lt, rt, now);
-        uk_poll_bind(&binds[1], "party menu key", "CoopNative.partymenu", btn, lt, rt, now);
-        // Live volume adjustment (- / + or LB / RB or M mute) while F10 party menu is open
-        {
-            char pop[MAX_PATH + 32];
-            snprintf(pop, sizeof pop, "%sCoopNative.partyopen", g_dir);
-            static uint32_t pv_prev = 0xFFFFFFFFu;
-            static int pv_muted_prev = 25;
-            if (GetFileAttributesA(pop) != INVALID_FILE_ATTRIBUTES) {
-                uint32_t m = 0;
-                if ((GetAsyncKeyState(VK_OEM_MINUS) & 0x8000) || (GetAsyncKeyState(VK_SUBTRACT) & 0x8000) || (GetAsyncKeyState(VK_LEFT) & 0x8000) || (btn & 0x0100)) m |= 1u;
-                if ((GetAsyncKeyState(VK_OEM_PLUS) & 0x8000)  || (GetAsyncKeyState(VK_ADD) & 0x8000)      || (GetAsyncKeyState(VK_RIGHT) & 0x8000)|| (btn & 0x0200)) m |= 2u;
-                if (GetAsyncKeyState('M') & 0x8000) m |= 4u;
-                uint32_t rise = m & ~pv_prev;
-                pv_prev = m;
-                if (rise) {
-                    int cur = (int)g_em_volume, nv = cur;
-                    if (rise & 1u) nv = (cur >= 10) ? (cur - 10) : 0;
-                    else if (rise & 2u) nv = (cur <= 90) ? (cur + 10) : 100;
-                    else if (rise & 4u) {
-                        if (cur > 0) { pv_muted_prev = cur; nv = 0; }
-                        else nv = (pv_muted_prev > 0 ? pv_muted_prev : 25);
-                    }
-                    if (nv != cur) {
-                        em_audio_set_volume(nv);
-                        char vp[MAX_PATH + 32];
-                        snprintf(vp, sizeof vp, "%sCoopNative.partyvol", g_dir);
-                        FILE *vf = fopen(vp, "w");
-                        if (vf) { fprintf(vf, "%d\n", nv); fclose(vf); }
-                    }
-                }
-            } else pv_prev = 0xFFFFFFFFu;
-        }
-        // Fortnite-style Radial Emote Wheel (hold -> aim with Right/Left stick or mouse -> release to dance!)
-        if (binds[2].n || binds[3].n) em_wheel_poll(fg, &binds[2], &binds[3], btn, lt, rt, lx, ly, rx, ry, now);
+        // Native interactive F10 Co-op Lobby overlay (Mouse + Keyboard + Gamepad LB+DPadUp)
+        if (binds[1].n || binds[4].n) pm_poll(fg, &binds[1], &binds[4], btn, lt, rt, lx, ly, now);
+        // Native 60 FPS Radial Wheel (only poll when F10 menu is closed)
+        if (!g_pm_open && (binds[2].n || binds[3].n)) em_wheel_poll(fg, &binds[2], &binds[3], btn, lt, rt, lx, ly, rx, ry, now);
     }
     return 0;
 }
@@ -8151,7 +8120,7 @@ static void clear_stale_files(void) {
         "CoopNative.scenegate", "CoopNative.bcend", "CoopNative.memlift", "CoopNative.memreq",
         "CoopNative.restseen", "CoopNative.saveblock", "CoopNative.unstuck", "CoopNative.partymenu",
         "CoopNative.emotemenu", "CoopNative.emoteopen", "CoopNative.emotekey", "CoopNative.emotewheel", "CoopNative.partyhud",
-        "CoopNative.partyopen", "CoopNative.partyvol",
+        "CoopNative.partyopen", "CoopNative.partyvol", "CoopNative.partydata", "CoopNative.partyaction",
         "CoopNative.discord", "CoopNative.discordjoin", "CoopNative.discordnotice"
     };
     char p[MAX_PATH + 32];
@@ -8488,6 +8457,7 @@ static DWORD WINAPI worker(LPVOID unused) {
         Sleep(200);
         read_settings();
         run_commands();
+        em_audio_tick_worker();
         if (g_seats_on) head_read();
         if (g_fade_hold && GetTickCount64() - g_fade_hold_at > 120000)   /* last resort (teleport gate caps itself at 110 s) */ { g_fade_release_ctx = 0; InterlockedExchange(&g_fade_release_pending, 1); g_fade_hold_at = GetTickCount64(); }
         guest_memory_watch();
@@ -9045,6 +9015,9 @@ static void settings_apply(void) {
         } else if (!_stricmp(key, "party_menu_key")) {
             if (!*val || strlen(val) > 90 || strchr(val, '=')) { logf_("settings: party_menu_key = '%s' is not a key name -> left as it is", val); continue; }
             changed += st_set(ini, "CoopNative.ini", "party_menu_key", val, key);
+        } else if (!_stricmp(key, "party_gamepad_key")) {
+            if (!*val || strlen(val) > 90 || strchr(val, '=')) { logf_("settings: party_gamepad_key = '%s' is not a key name -> left as it is", val); continue; }
+            changed += st_set(ini, "CoopNative.ini", "party_gamepad_key", val, key);
         } else if (!_stricmp(key, "emote_menu_key")) {
             if (!*val || strlen(val) > 90 || strchr(val, '=')) { logf_("settings: emote_menu_key = '%s' is not a key name -> left as it is", val); continue; }
             changed += st_set(ini, "CoopNative.ini", "emote_menu_key", val, key);

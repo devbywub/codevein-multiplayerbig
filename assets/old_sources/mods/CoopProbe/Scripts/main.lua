@@ -12596,8 +12596,80 @@ function MP.partyMenuOpen()
     log("party menu: opened" .. (canSummon and " (host summon available)" or ""))
 end
 
-function MP.partyMenuTick(world)
+function MP.partyMenuSyncData(world)
     local now = os.clock()
+    if now - (MP.partyDataAt or -1000) < 0.7 then return end
+    MP.partyDataAt = now
+    local r = MP.collectRoster()
+    local helper = StaticFindObject("/Script/Extensions.Default__CharacterHelper")
+    local pawnByName = {}
+    for _, p in ipairs(FindAllOf("BP_Player_C") or {}) do
+        if valid(p) then
+            local ps = try(function() return p.PlayerState end)
+            local pn = valid(ps) and try(function() return ps.PlayerName:ToString() end) or nil
+            if type(pn) == "string" and pn ~= "" then pawnByName[pn] = p end
+        end
+    end
+    local canSummon = (r.multi and r.isHost and (#MP.guests() > 0)) and 1 or 0
+    local lines = {}
+    lines[1] = string.format("%d|%d|%d|%d|%d", r.multi and 1 or 0, r.isHost and 1 or 0, #r.players, r.maxP, canSummon)
+    for i = 1, math.min(#r.players, 4) do
+        local p = r.players[i]
+        local safeN = p.name:gsub("[|\r\n]", " ")
+        local hp, mx, st = 0, 0, 0
+        local synced = MP.partyHp[p.name]
+        local pw = pawnByName[p.name]
+        if synced and (now - (synced.at or 0) < 10) then
+            hp = math.max(0, synced.hp or 0)
+            mx = math.max(0, synced.max or 0)
+            st = synced.dying or 0
+        elseif valid(pw) and valid(helper) then
+            hp = math.floor((try(function() return helper:GetHealth(pw) end) or 0) + 0.5)
+            mx = math.floor((try(function() return helper:GetMaxHealth(pw) end) or 0) + 0.5)
+            if try(function() return helper:IsDying(pw) end) == true or try(function() return helper:IsDeath(pw) end) == true then st = 1 end
+        elseif r.multi and r.isHost and not p.isLocal then
+            st = 2
+        end
+        lines[#lines + 1] = string.format("%s|%d|%d|%d|%d|%d|%d", safeN, p.isHost and 1 or 0, p.isLocal and 1 or 0, hp, mx, st, p.pingMs or 0)
+    end
+    local txt = table.concat(lines, "\n") .. "\n"
+    if txt ~= MP.partyDataLast then
+        MP.partyDataLast = txt
+        local f = io.open(WIN64 .. "\\plugins\\CoopNative.partydata", "w")
+        if f then f:write(txt); f:close() end
+    end
+end
+
+function MP.partyMenuTick(world)
+    pcall(MP.partyMenuSyncData, world)
+    local now = os.clock()
+    -- Poll actions from native interactive F10 overlay (cursor_on / cursor_off / summon / unstuck)
+    if now - (MP.partyActAt or -1000) >= 0.06 then
+        MP.partyActAt = now
+        local ap = WIN64 .. "\\plugins\\CoopNative.partyaction"
+        local af = io.open(ap, "r")
+        if af then
+            local act = (af:read("*l") or ""):gsub("[\r\n]+", "")
+            af:close(); os.remove(ap)
+            local pc = localPC()
+            if act == "cursor_on" then
+                if valid(pc) then pcall(function() pc.bShowMouseCursor = true end) end
+            elseif act == "cursor_off" then
+                if valid(pc) then pcall(function() pc.bShowMouseCursor = false end) end
+            elseif act == "summon" then
+                pcall(MP.summonAllGuests)
+            elseif act == "unstuck" then
+                if world then
+                    local gs, sm = appGS(), FindFirstOf("AppSessionManager")
+                    local multi = valid(sm) and valid(gs) and try(function() return sm:IsOnlineMultiplay(gs) end)
+                    if multi then
+                        if grRoleNow() == 3 then pcall(unstuckHost, false)
+                        else fsToHost(34, 0); unstuckAskAt = os.clock(); hudNotice("Asking the host to bring you over", 3) end
+                    end
+                end
+            end
+        end
+    end
     if now - MP.partyFileAt >= 0.2 then
         MP.partyFileAt = now
         local path = WIN64 .. "\\plugins\\CoopNative.partymenu"
