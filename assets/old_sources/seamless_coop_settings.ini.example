@@ -106,9 +106,9 @@ discord_app_id = 1586145802655506515
 discord_large_image = codevein
 
 [Emotes]
-; Custom Fortnite Emotes menu key (F9 by default, off to disable).
+; Custom Fortnite Emotes menu key (F7 by default, off to disable).
 ; Drop any Fortnite .psa (from FModel) or .cvemote (+ optional .mp3/.wav audio) into plugins\Emotes\.
-emote_menu_key = F9
+emote_menu_key = F7
 
 ; Play synced .mp3/.wav music when an emote has a matching audio file (on / off).
 emote_audio = on

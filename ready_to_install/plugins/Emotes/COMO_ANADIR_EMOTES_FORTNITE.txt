@@ -1,5 +1,5 @@
 ========================================================================
-  COMO AÑADIR CUALQUIER EMOTE REAL DE FORTNITE A CODE VEIN (MENU F9)
+  COMO AÑADIR CUALQUIER EMOTE REAL DE FORTNITE A CODE VEIN (MENU F7)
 ========================================================================
 
 El mod YA incluye 8 emotes estilo Fortnite listos para usar nada mas
@@ -47,9 +47,9 @@ Luego copia el archivo .cvemote (y un .mp3/.wav opcional con el mismo
 nombre) a Win64\plugins\Emotes\ en los 3 PCs.
 
 ------------------------------------------------------------------------
-CONTROLES DEL MENU F9 EN JUEGO
+CONTROLES DEL MENU F7 EN JUEGO
 ------------------------------------------------------------------------
-- F9              : Abrir / cerrar el menu de Emotes Custom
+- F7              : Abrir / cerrar el menu de Emotes Custom
 - Teclas 1 a 8    : Reproducir el emote al instante (funciona NumPad!)
 - Tecla 0         : Detener el emote y la musica
 - Flechas Arriba/Abajo (o D-Pad)   : Mover el cursor >
@@ -60,6 +60,6 @@ CONTROLES DEL MENU F9 EN JUEGO
 ------------------------------------------------------------------------
 AJUSTES EN seamless_coop_settings.ini ([Emotes])
 ------------------------------------------------------------------------
-  emote_menu_key = F9    (cambia la tecla, o pon "off" para desactivar)
+  emote_menu_key = F7    (cambia la tecla, o pon "off" para desactivar)
   emote_audio = on       (musica .mp3/.wav al bailar)
   emote_volume = 70      (volumen de 0 a 100)

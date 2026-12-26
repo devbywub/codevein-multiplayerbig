@@ -4117,11 +4117,11 @@ static DWORD WINAPI uk_thread(LPVOID unused) {
         if (now - read_at >= 3000) {
             read_at = now;
             static char ini[INI_BUF_SIZE];
-            char uval[96] = "", pval[96] = "F10", eval[96] = "F9", vval[32] = "";
+            char uval[96] = "", pval[96] = "F10", eval[96] = "F7", vval[32] = "";
             if (read_small_file("CoopNative.ini", ini, sizeof ini)) {
                 ini_find_val(ini, "unstuck_key", uval, sizeof uval);
                 if (!ini_find_val(ini, "party_menu_key", pval, sizeof pval)) strcpy(pval, "F10");
-                if (!ini_find_val(ini, "emote_menu_key", eval, sizeof eval)) strcpy(eval, "F9");
+                if (!ini_find_val(ini, "emote_menu_key", eval, sizeof eval)) strcpy(eval, "F7");
                 InterlockedExchange(&g_em_audio_on, ini_is_off(ini, "emote_audio") ? 0 : 1);
                 if (ini_find_val(ini, "emote_volume", vval, sizeof vval)) {
                     long vv = strtol(vval, NULL, 10);

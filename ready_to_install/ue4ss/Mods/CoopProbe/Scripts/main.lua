@@ -12900,7 +12900,7 @@ function MP.emoteMenuBuildText()
     local pageCount = math.max(0, endIdx - startIdx + 1)
     if MP.emoteSel < 1 then MP.emoteSel = 1 elseif pageCount > 0 and MP.emoteSel > pageCount then MP.emoteSel = pageCount end
 
-    local eKey = MP.partyKeyLabel("emote_menu_key", "F9")
+    local eKey = MP.partyKeyLabel("emote_menu_key", "F7")
     local lines = {}
     lines[#lines + 1] = string.format("Custom Emotes  (Page %d/%d)%s", MP.emotePage, totalPages,
         MP.emoteLocal and ("  -  Playing: " .. MP.emoteLocal.display) or "")
