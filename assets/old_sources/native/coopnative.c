@@ -2729,34 +2729,36 @@ static char chest_answer(char r, void *self) {
     }
     return r;
 }
-// Field items for the guest (2026-11-24, owner: "he sees the prompt now, but can't use it"): the item's button check (ADDR_BTN_ITEM) ends
-// in "is this the server" like the seats and chests. CoopProbe lists the items near him that his own save has not picked up ("itembtn
-// <hex> ..."); for those the check answers yes.
-static volatile uintptr_t g_item_btns[16];
+// Field items and climbable ladders for the guest: CoopProbe lists nearby spawned item copies, enemy drops, and climbable ladders
+// ("itembtn <hex> ...", up to 32); their IsActionButtonActive (vtable +0x660) answers yes without blocking ProcessInputButtonEvent.
+static volatile uintptr_t g_item_btns[32];
 static volatile LONG g_item_nbtn;
 static char item_answer(char r, void *self) {
     if (r) return r;
-    for (LONG i = 0; i < g_item_nbtn && i < 16; i++) if (g_item_btns[i] == (uintptr_t)self) {
+    for (LONG i = 0; i < g_item_nbtn && i < 32; i++) if (g_item_btns[i] == (uintptr_t)self) {
         static uintptr_t last;
-        if (last != (uintptr_t)self) { last = (uintptr_t)self; logf_("item: button of 0x%llX turned on for the guest", (unsigned long long)(uintptr_t)self); }
+        if (last != (uintptr_t)self) { last = (uintptr_t)self; logf_("item/ladder: button of 0x%llX turned on for the guest", (unsigned long long)(uintptr_t)self); }
         return 1;
     }
     return r;
 }
+static void item_hook_for(uintptr_t obj);
 static void itembtn_cmd(const char *args) {
-    uintptr_t v[16];
+    uintptr_t v[32];
     int n = 0;
     const char *q = args;
-    while (n < 16 && q && *q) {
+    while (n < 32 && q && *q) {
         char *end; unsigned long long x = strtoull(q, &end, 16);
         if (end == q) break;
         if (x) v[n++] = (uintptr_t)x;
         q = end;
     }
+    g_item_nbtn = 0;
     for (int i = 0; i < n; i++) g_item_btns[i] = v[i];
     g_item_nbtn = n;
+    for (int i = 0; i < n; i++) item_hook_for(v[i]);
     static int logged;
-    if (logged < 30) { logged++; logf_("item: %d field item(s) near the guest open for him%s", n, n ? "" : " (none)"); }
+    if (logged < 30) { logged++; logf_("item/ladder: %d floor item(s) / ladder(s) near the guest open for him%s", n, n ? "" : " (none)"); }
 }
 static char btn_answer(char r, void *self) {
     r = chest_answer(r, self);
@@ -2832,14 +2834,18 @@ static void chestbtn_cmd(const char *args) {
     g_btn_chest_at = fn;
     logf_("chest: button check 0x%llX hooked for the guest's chests -> %s / %s", (unsigned long long)fn, MH_StatusToString(c), MH_StatusToString(e));
 }
-#define TRIG_SLOTS 4
+#define TRIG_SLOTS 12
 static btn_fn g_orig_trig[TRIG_SLOTS];
 static volatile uintptr_t g_trig_fn[TRIG_SLOTS];
-static char detour_trig0(void *s, void *i) { return btn_answer(g_orig_trig[0](s, i), s); }
-static char detour_trig1(void *s, void *i) { return btn_answer(g_orig_trig[1](s, i), s); }
-static char detour_trig2(void *s, void *i) { return btn_answer(g_orig_trig[2](s, i), s); }
-static char detour_trig3(void *s, void *i) { return btn_answer(g_orig_trig[3](s, i), s); }
-static btn_fn const g_trig_detours[TRIG_SLOTS] = { detour_trig0, detour_trig1, detour_trig2, detour_trig3 };
+#define DEF_TRIG_DETOUR(N) static char detour_trig##N(void *s, void *i) { return btn_answer(g_orig_trig[N](s, i), s); }
+DEF_TRIG_DETOUR(0)  DEF_TRIG_DETOUR(1)  DEF_TRIG_DETOUR(2)  DEF_TRIG_DETOUR(3)
+DEF_TRIG_DETOUR(4)  DEF_TRIG_DETOUR(5)  DEF_TRIG_DETOUR(6)  DEF_TRIG_DETOUR(7)
+DEF_TRIG_DETOUR(8)  DEF_TRIG_DETOUR(9)  DEF_TRIG_DETOUR(10) DEF_TRIG_DETOUR(11)
+static btn_fn const g_trig_detours[TRIG_SLOTS] = {
+    detour_trig0, detour_trig1, detour_trig2, detour_trig3,
+    detour_trig4, detour_trig5, detour_trig6, detour_trig7,
+    detour_trig8, detour_trig9, detour_trig10, detour_trig11
+};
 // The press: a door's own input (vtable +0x618, ProcessInputButtonEvent: this, input type, inputter) is hooked per class too; for a
 // listed trigger every call is noted in CoopNative.triginput "<trigger> <type> <inputter>" and the original runs as always (his own
 // animation and whatever his game does locally). CoopProbe relays it to the host, whose game runs the door's input for his character.
@@ -2863,11 +2869,38 @@ static int tin_note(void *self, uint64_t type, void *inputter) {
                                              (g_guest_doors || g_guest_releasers) ? ", not run here" : "");
     return (g_guest_doors || g_guest_releasers) ? 1 : 0;
 }
-static uint64_t detour_tin0(void *s, uint64_t ty, void *i, uint64_t b) { if (tin_note(s, ty, i)) return 2; return g_orig_tin[0](s, ty, i, b); }
-static uint64_t detour_tin1(void *s, uint64_t ty, void *i, uint64_t b) { if (tin_note(s, ty, i)) return 2; return g_orig_tin[1](s, ty, i, b); }
-static uint64_t detour_tin2(void *s, uint64_t ty, void *i, uint64_t b) { if (tin_note(s, ty, i)) return 2; return g_orig_tin[2](s, ty, i, b); }
-static uint64_t detour_tin3(void *s, uint64_t ty, void *i, uint64_t b) { if (tin_note(s, ty, i)) return 2; return g_orig_tin[3](s, ty, i, b); }
-static trig_input_fn const g_tin_detours[TRIG_SLOTS] = { detour_tin0, detour_tin1, detour_tin2, detour_tin3 };
+#define DEF_TIN_DETOUR(N) static uint64_t detour_tin##N(void *s, uint64_t ty, void *i, uint64_t b) { if (tin_note(s, ty, i)) return 2; return g_orig_tin[N](s, ty, i, b); }
+DEF_TIN_DETOUR(0)  DEF_TIN_DETOUR(1)  DEF_TIN_DETOUR(2)  DEF_TIN_DETOUR(3)
+DEF_TIN_DETOUR(4)  DEF_TIN_DETOUR(5)  DEF_TIN_DETOUR(6)  DEF_TIN_DETOUR(7)
+DEF_TIN_DETOUR(8)  DEF_TIN_DETOUR(9)  DEF_TIN_DETOUR(10) DEF_TIN_DETOUR(11)
+static trig_input_fn const g_tin_detours[TRIG_SLOTS] = {
+    detour_tin0, detour_tin1, detour_tin2, detour_tin3,
+    detour_tin4, detour_tin5, detour_tin6, detour_tin7,
+    detour_tin8, detour_tin9, detour_tin10, detour_tin11
+};
+static void trig_btn_hook_only(uintptr_t obj, const char *label) {
+    if (!obj || !readable(obj, 8)) return;
+    uintptr_t vt = *(uintptr_t *)obj;
+    if (!vt || !readable(vt + 0x660, 8)) return;
+    uintptr_t fn = *(uintptr_t *)(vt + 0x660);
+    // already answered by a hook that asks chest_answer / item_answer
+    if ((fn == ADDR_BTN_BASE && g_orig_btn_base) || (fn == ADDR_BTN_ITEM && g_orig_btn_item) || (fn && fn == g_btn_dyn_at) || (fn && fn == g_btn_chest_at)) return;
+    int freeslot = -1;
+    for (int k = 0; k < TRIG_SLOTS; k++) {
+        if (g_trig_fn[k] == fn) return;
+        if (!g_trig_fn[k] && freeslot < 0) freeslot = k;
+    }
+    if (freeslot < 0) { static int full; if (!full) { full = 1; logf_("trigger: no hook slot left for button check 0x%llX (trigger 0x%llX)", (unsigned long long)fn, (unsigned long long)obj); } return; }
+    if (!readable(fn, 16)) return;
+    MH_STATUS c = MH_CreateHook((void *)fn, (void *)g_trig_detours[freeslot], (void **)&g_orig_trig[freeslot]);
+    MH_STATUS e = c == MH_OK ? MH_EnableHook((void *)fn) : c;
+    g_trig_fn[freeslot] = fn;
+    logf_("trigger: button check 0x%llX (vtable 0x%llX, trigger 0x%llX) hooked for %s -> %s / %s", (unsigned long long)fn,
+          (unsigned long long)vt, (unsigned long long)obj, label, MH_StatusToString(c), MH_StatusToString(e));
+}
+static void item_hook_for(uintptr_t obj) {
+    trig_btn_hook_only(obj, "the guest's floor items / ladders");
+}
 static void trig_input_hook_for(uintptr_t obj) {
     if (!obj || !readable(obj, 8)) return;
     uintptr_t vt = *(uintptr_t *)obj;
@@ -2889,23 +2922,7 @@ static void trig_input_hook_for(uintptr_t obj) {
 static void trig_hook_for(uintptr_t obj) {
     if (!obj || !readable(obj, 8)) return;
     trig_input_hook_for(obj);
-    uintptr_t vt = *(uintptr_t *)obj;
-    if (!vt || !readable(vt + 0x660, 8)) return;
-    uintptr_t fn = *(uintptr_t *)(vt + 0x660);
-    // already answered by a hook that asks chest_answer: the seats' checks (when guest_seats installed them) and the chests' one
-    if ((fn == ADDR_BTN_BASE && g_orig_btn_base) || (fn == ADDR_BTN_ITEM && g_orig_btn_item) || (fn && fn == g_btn_dyn_at) || (fn && fn == g_btn_chest_at)) return;
-    int freeslot = -1;
-    for (int k = 0; k < TRIG_SLOTS; k++) {
-        if (g_trig_fn[k] == fn) return;
-        if (!g_trig_fn[k] && freeslot < 0) freeslot = k;
-    }
-    if (freeslot < 0) { static int full; if (!full) { full = 1; logf_("trigger: no hook slot left for button check 0x%llX (trigger 0x%llX)", (unsigned long long)fn, (unsigned long long)obj); } return; }
-    if (!readable(fn, 16)) return;
-    MH_STATUS c = MH_CreateHook((void *)fn, (void *)g_trig_detours[freeslot], (void **)&g_orig_trig[freeslot]);
-    MH_STATUS e = c == MH_OK ? MH_EnableHook((void *)fn) : c;
-    g_trig_fn[freeslot] = fn;
-    logf_("trigger: button check 0x%llX (vtable 0x%llX, trigger 0x%llX) hooked for the guest's doors / Mistles -> %s / %s", (unsigned long long)fn,
-          (unsigned long long)vt, (unsigned long long)obj, MH_StatusToString(c), MH_StatusToString(e));
+    trig_btn_hook_only(obj, "the guest's doors / Mistles / shortcut ladders");
 }
 static void trigbtn_cmd(const char *args) {
     uintptr_t v[16];

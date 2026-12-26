@@ -216,6 +216,34 @@ function MP.spawnOffset(loc, rightVec, slot, baseDist, zOff)
     local dist = (baseDist or 150) * (1 + math.floor(idx / 2))
     return { X = loc.X + rightVec.X * dist * side, Y = loc.Y + rightVec.Y * dist * side, Z = loc.Z + (zOff or 5) }
 end
+function MP.spawnBehindOffset(loc, fwdVec, rightVec, slot, backDist, sideDist, zOff)
+    local idx = (slot or 1) - 1
+    local side = (idx % 2 == 0) and -1 or 1
+    local bd = (backDist or 160) + math.floor(idx / 2) * 100
+    local sd = (sideDist or 110) * (1 + math.floor(idx / 2))
+    return {
+        X = loc.X - fwdVec.X * bd + rightVec.X * sd * side,
+        Y = loc.Y - fwdVec.Y * bd + rightVec.Y * sd * side,
+        Z = loc.Z + (zOff or 10)
+    }
+end
+MP.spawnQueue = {}
+MP.spawnActive = nil
+MP.lastSpawnAt = -1000
+MP.partyHp = {}
+MP.partyHpSent = ""
+MP.partyHpSentAt = -1000
+MP.partyHudAt = -1000
+MP.partyHudManagedBuddy = false
+function MP.enqueueGuestSpawn(opts)
+    if not opts or not opts.pcAddr then return false end
+    -- Replace any existing pending entry for the same guest controller
+    for i = #MP.spawnQueue, 1, -1 do
+        if MP.spawnQueue[i].pcAddr == opts.pcAddr then table.remove(MP.spawnQueue, i) end
+    end
+    MP.spawnQueue[#MP.spawnQueue + 1] = opts
+    return true
+end
 function MP.sendToOne(pc, msg)
     if valid(pc) then pcall(function() pc:ClientMessage(msg, FName("None"), 0) end) end
 end
@@ -1149,6 +1177,8 @@ pcall(function()
             voteMineAt = nil
         elseif text and text:find("^CoopItemGate:") then
             pcall(itemGateReceive, text:sub(14))
+        elseif text and text:find("^CoopPartyHP:") then
+            pcall(MP.partyHpReceive, text:sub(13))
         elseif text and text:find("^CoopMemGo:") then
             pcall(memPlayLocal, text:sub(11), "the host")
         elseif text and text:find("^CoopMemory:") then
@@ -3417,6 +3447,8 @@ end
 -- event), so it stays gone in his world. A copy whose level item unloaded is destroyed. Copies are tracked by address and matched
 -- against a fresh object list each pass (never a kept object reference). Only after his world has settled; every 2 s; logged.
 ioAt, ioLines, ioLast, ioCopies, ioByKey = -1000, 0, nil, {}, {}
+MP.itemBtnLast = nil
+MP.igWaitAt = nil
 local function ioLog(s) if ioLines < 120 then ioLines = ioLines + 1; log("items (own save): " .. s) end end
 function itemOwnTick()
     if not iniHas("item_own=1") then return end
@@ -3425,15 +3457,30 @@ function itemOwnTick()
     if not streamSettled(now) or tpfOnAt ~= nil or not worldSettledAfterTravel(now) then return end
     ioAt = now
     local gs = appGS()
-    if not valid(gs) or try(function() return gs.Role end) == 3 then return end
-    if not igGatedSeen then return end   -- no copies before the host's list of story-gated items
+    if not valid(gs) or try(function() return gs.Role end) == 3 then
+        MP.igWaitAt = nil
+        if MP.itemBtnLast and MP.itemBtnLast ~= "itembtn" then MP.itemBtnLast = "itembtn"; vmCmd("itembtn") end
+        return
+    end
+    if not igGatedSeen then
+        MP.igWaitAt = MP.igWaitAt or now
+        if now - MP.igWaitAt < 6 then return end
+        igGatedSeen = true
+        ioLog("no CoopItemGate received within 6 s -> proceeding so floor items stay pickable")
+    end
     local gps = StaticFindObject("/Script/Engine.Default__GameplayStatics")
-    local level, objs = {}, {}
+    local level, drops, objs = {}, {}, {}
     for _, it in ipairs(FindAllOf("FieldTriggerItemBase") or {}) do
         local ad = valid(it) and try(function() return it:GetAddress() end)
         if ad then
             objs[ad] = it
-            if not ioCopies[ad] and isPickup(it) then level[#level + 1] = it end
+            if not ioCopies[ad] and isPickup(it) then
+                if try(function() return it.bDropItem end) == true then
+                    drops[#drops + 1] = it
+                else
+                    level[#level + 1] = it
+                end
+            end
         end
     end
     local spawned, hiddenNow, picked, removed, freeN, pickedN, errs = 0, 0, 0, 0, 0, 0, nil
@@ -3452,6 +3499,7 @@ function itemOwnTick()
         if try(function() return it.bHidden end) == false or try(function() return it.State end) ~= 0 then
             pcall(function() it:SetVisibility(false) end)
             pcall(function() it:SetState(0) end)
+            pcall(function() it:SetActorEnableCollision(false) end)
             hiddenNow = hiddenNow + 1
         end
         local cad = ioByKey[k]
@@ -3487,11 +3535,12 @@ function itemOwnTick()
                         pcall(function() c.DegenerationType = it.DegenerationType end)
                         pcall(function() c:SetDropItem(true) end)
                         local okf, ef = pcall(function() gps:FinishSpawningActor(c, tf) end)
+                        pcall(function() c:SetActorEnableCollision(true) end)
                         pcall(function() c:SetVisibility(true) end)
                         pcall(function() c:SetState(1) end)
                         pcall(function() c:ActivateAndUpdateOverlaps() end)
                         local nad = try(function() return c:GetAddress() end)
-                        if nad then ioCopies[nad], ioByKey[k] = k, nad end
+                        if nad then ioCopies[nad], ioByKey[k], objs[nad] = k, nad, c end
                         spawned = spawned + 1
                         if not okf and not errs then errs = "FinishSpawningActor: " .. tostring(ef):sub(1, 100) end
                     elseif not errs then
@@ -3510,6 +3559,43 @@ function itemOwnTick()
             removed = removed + 1
         end
     end
+    -- Keep CoopNative's button-enable list updated for nearby spawned item copies, enemy drops, and climbable ladders
+    local opc = localPC()
+    local me = valid(opc) and try(function() return opc.Pawn end) or nil
+    local pl = valid(me) and try(function() return me:K2_GetActorLocation() end) or nil
+    local btnRows = {}
+    if pl then
+        local function addBtn(o, maxDist)
+            if not valid(o) then return end
+            local l = try(function() return o:K2_GetActorLocation() end)
+            if not l then return end
+            local d2 = (l.X - pl.X) ^ 2 + (l.Y - pl.Y) ^ 2 + (l.Z - pl.Z) ^ 2
+            if d2 < maxDist * maxDist then btnRows[#btnRows + 1] = { o = o, d2 = d2 } end
+        end
+        for cad in pairs(ioCopies) do addBtn(objs[cad], 2500) end
+        for _, dr in ipairs(drops) do addBtn(dr, 2500) end
+        for _, ld in ipairs(FindAllOf("LadderBase") or {}) do
+            if valid(ld) then
+                local isSliding = try(function() return ld:IsSlided() end)
+                if isSliding == nil or isSliding == true then
+                    if try(function() return ld:IsAuthorization(me) end) == true then
+                        btnRows[#btnRows + 1] = { o = ld, d2 = 0 }
+                    else
+                        addBtn(ld, 1500)
+                    end
+                end
+            end
+        end
+    end
+    table.sort(btnRows, function(a, b) return a.d2 < b.d2 end)
+    local bparts, bseen = {}, {}
+    for i = 1, #btnRows do
+        if #bparts >= 32 then break end
+        local a = try(function() return btnRows[i].o:GetAddress() end)
+        if a and not bseen[a] then bseen[a] = true; bparts[#bparts + 1] = string.format("%X", a) end
+    end
+    local bline = "itembtn" .. (#bparts > 0 and (" " .. table.concat(bparts, " ")) or "")
+    if bline ~= MP.itemBtnLast then MP.itemBtnLast = bline; vmCmd(bline) end
     local sum = string.format("%d level items: his save %d picked up, %d not; %d held back by the host's story", #level, pickedN, freeN, gatedN)
     if spawned > 0 or picked > 0 or removed > 0 or hiddenNow > 0 or errs or sum ~= ioLast then
         ioLog(sum .. string.format("; own copies: %d spawned, %d removed; level items hidden: %d", spawned, removed, hiddenNow) .. (errs and (" | ERROR " .. errs) or ""))
@@ -5754,7 +5840,7 @@ function playInteraction(trigger, ch)
     local ok2, r2 = pcall(function() return ch:PlayAnimMontage(mont, 1.0, FName("None"), 0.2) end)
     return name(mont) .. ": RequestPlayAnimation " .. (ok and tostring(r) or ("FAILED " .. tostring(r):sub(1, 50))) .. ", PlayAnimMontage " .. (ok2 and ("length " .. tostring(r2)) or ("FAILED " .. tostring(r2):sub(1, 50)))
 end
-TRIG_CLASSES = { [0] = "DoorBase", "CheckPointBase", "RadarMapReleaser" }
+TRIG_CLASSES = { [0] = "DoorBase", "CheckPointBase", "RadarMapReleaser", "SlidingLadderBase" }
 function guestInteract(trigger, me, clsCode)
     local s = guestBindOnHost(trigger, me) .. "; our animation: " .. playInteraction(trigger, me)
     s = s .. "; host's copy asked " .. tostring(fsToHost(29, nameHash22(name(trigger)) + clsCode * 4194304))
@@ -5807,7 +5893,17 @@ function trigGuestTick()
                     tgFallback[rn] = { what = "rotten Mistle", at = now, wait = 4, kind = 27, data = nameHash22(rn), done = function() return relRef.bMapReleased == true end }
                 end
             end
-            local d = (not rel) and asGuest and findByAddress("DoorBase", tonumber(a, 16)) or nil
+            local sl = (not rel) and asGuest and wantDoors and meA and tonumber(who, 16) == meA and findByAddress("SlidingLadderBase", tonumber(a, 16)) or nil
+            if sl and try(function() return sl:IsSlided() end) == false then
+                local sn = name(sl)
+                if not tgSent[sn] or now - tgSent[sn] > 3 then
+                    tgSent[sn] = now
+                    say("shortcut ladder: we pressed " .. sn .. " (input " .. ty .. ") -> the game's own path on the host: " .. guestInteract(sl, me, 3))
+                    local slRef = sl
+                    tgFallback[sn] = { what = "shortcut ladder", at = now, wait = 6, kind = 35, data = nameHash22(sn), done = function() return slRef:IsSlided() == true end }
+                end
+            end
+            local d = (not rel) and (not sl) and asGuest and findByAddress("DoorBase", tonumber(a, 16)) or nil
             if d and meA and tonumber(who, 16) == meA then
                 local n = name(d)
                 local key = n .. ":" .. ty
@@ -5895,6 +5991,11 @@ function trigGuestTick()
     if wantMistles then
         for _, m in ipairs(FindAllOf("CheckPointBase") or {}) do
             if valid(m) and try(function() return m.CheckPointState end) ~= 2 then consider(m, false) end
+        end
+    end
+    if wantDoors then
+        for _, sl in ipairs(FindAllOf("SlidingLadderBase") or {}) do
+            if valid(sl) and try(function() return sl:IsSlided() end) == false then consider(sl, false) end
         end
     end
     if wantReleasers then
@@ -6108,6 +6209,20 @@ function hostDoorIn(kind, data)
         hostSay(string.format("Mistle: the guest activated %s -> opened in our world: OpenImmediate %s (state %s -> %s), every PC %s, saved %s (flag %s)", n,
             a and "ok" or tostring(ea):sub(1, 60), tostring(st), tostring(st2), b and "ok" or tostring(eb):sub(1, 60), c and "ok" or tostring(ec):sub(1, 60),
             tostring(try(function() return m.HoldStateFlagName:ToString() end))))
+    elseif kind == 35 then
+        local sl = findByHash("SlidingLadderBase", data)
+        if not sl then hostSay("shortcut ladder: the guest pressed one that is not here (hash " .. data .. ")"); return end
+        local n = name(sl)
+        if try(function() return sl:IsSlided() end) == true then hostSay("shortcut ladder: " .. n .. " already dropped here"); return end
+        local pc = localPC()
+        local me = valid(pc) and try(function() return pc.Pawn end) or nil
+        local a, ea = pcall(function() sl:Server_SetSlidingLadderState(2) end)
+        if try(function() return sl:IsSlided() end) ~= true and valid(me) then
+            pcall(function() sl:ProcessInputButtonEvent(1, me, true) end)
+        end
+        local c, ec = pcall(function() sl:HoldStateEvent_OnNotifySave() end)
+        hostSay(string.format("shortcut ladder: the guest dropped %s -> state 2 %s (slided=%s), saved %s", n,
+            a and "ok" or tostring(ea):sub(1, 60), tostring(try(function() return sl:IsSlided() end)), c and "ok" or tostring(ec):sub(1, 60)))
     end
 end
 rmPending = {}
@@ -7973,22 +8088,39 @@ function guestRestoreTick()
             if e.bcEndAt and os.clock() - e.bcEndAt < 3 then bcBusy = true end
             e.bcWait = bcBusy   -- (11-28) the arrival gate does not wait for a move that waits for the blood code scene
             if e.askedAt and ourOk and not bcBusy and (rep or os.clock() - e.askedAt > 20) and (not e.triedAt or os.clock() - e.triedAt > 5) then
-                local helper = StaticFindObject("/Script/Extensions.Default__CharacterHelper")
-                local loc = e.spot or try(function() return our:K2_GetActorLocation() end)
-                local yaw = e.spot and e.spot.Yaw or try(function() return our:K2_GetActorRotation().Yaw end) or 0
-                local yr = math.rad(yaw)
-                local right = e.spot and { X = -math.sin(yr), Y = math.cos(yr) } or try(function() return our:GetActorRightVector() end)
-                if valid(helper) and loc and right and (e.tries or 0) < 3 then
-                    local at = MP.spawnOffset(loc, right, e.slot, 120, 5)
-                    local r = { Pitch = 0, Yaw = yaw, Roll = 0 }
-                    local ok, er = pcall(function() helper:RequestPlayerSpawn(our, c, at, r, r, false, true) end)
-                    e.tries, e.triedAt = (e.tries or 0) + 1, os.clock()
-                    log(string.format("guest restore: his move now (%s, try %d, slot %d) -> RequestPlayerSpawn(%s) next to us without the appear effect -> %s",
-                        rep and "his PC has loaded" or "no report within 20 s", e.tries, e.slot, name(c), ok and "called" or ("ERROR " .. tostring(er):sub(1, 120))))
-                elseif (e.tries or 0) >= 3 and not e.gaveUp then
-                    e.gaveUp = true
-                    if valid(gm) then pcall(function() gm:SetMovementMode(1, 0) end) end
-                    log("guest restore: his move was not taken 3 times -> his old character released where it is")
+                -- Serialize RequestPlayerSpawn across multiple guests: the engine's single PlayerSpawner drops overlapping calls
+                local spBusy = false
+                if MP.spawnActive then spBusy = true end
+                if not spBusy and MP.grSpawnPc and MP.grSpawnPc ~= e.pc and os.clock() - (MP.grSpawnAt or 0) < 2.2 then
+                    for _, oc in ipairs(MP.guests()) do
+                        if try(function() return oc:GetAddress() end) == MP.grSpawnPc then
+                            local op = try(function() return oc.Pawn end)
+                            local opa = valid(op) and try(function() return op:GetAddress() end) or nil
+                            if opa == MP.grSpawnOld then spBusy = true end
+                            break
+                        end
+                    end
+                end
+                if not spBusy then
+                    local helper = StaticFindObject("/Script/Extensions.Default__CharacterHelper")
+                    local loc = e.spot or try(function() return our:K2_GetActorLocation() end)
+                    local yaw = e.spot and e.spot.Yaw or try(function() return our:K2_GetActorRotation().Yaw end) or 0
+                    local yr = math.rad(yaw)
+                    local fwd = e.spot and { X = math.cos(yr), Y = math.sin(yr) } or try(function() return our:GetActorForwardVector() end)
+                    local right = e.spot and { X = -math.sin(yr), Y = math.cos(yr) } or try(function() return our:GetActorRightVector() end)
+                    if valid(helper) and loc and right and (e.tries or 0) < 3 then
+                        local at = (e.behind and fwd) and MP.spawnBehindOffset(loc, fwd, right, e.slot, 160, 110, 10) or MP.spawnOffset(loc, right, e.slot, 120, 5)
+                        local r = { Pitch = 0, Yaw = yaw, Roll = 0 }
+                        local ok, er = pcall(function() helper:RequestPlayerSpawn(our, c, at, r, r, false, true) end)
+                        e.tries, e.triedAt = (e.tries or 0) + 1, os.clock()
+                        MP.grSpawnPc, MP.grSpawnOld, MP.grSpawnAt = e.pc, e.old, os.clock()
+                        log(string.format("guest restore: his move now (%s, try %d, slot %d) -> RequestPlayerSpawn(%s) %s without the appear effect -> %s",
+                            rep and "his PC has loaded" or "no report within 20 s", e.tries, e.slot, name(c), e.behind and "behind us" or "next to us", ok and "called" or ("ERROR " .. tostring(er):sub(1, 120))))
+                    elseif (e.tries or 0) >= 3 and not e.gaveUp then
+                        e.gaveUp = true
+                        if valid(gm) then pcall(function() gm:SetMovementMode(1, 0) end) end
+                        log("guest restore: his move was not taken 3 times -> his old character released where it is")
+                    end
                 end
             end
         end
@@ -8422,10 +8554,13 @@ local function groupTeleport()
         end
         return
     end
-    -- by remote controller: right after the teleport the host's old pawn still exists and was taken for a guest (spawned twice)
+    -- by remote controller: serialize RequestPlayerSpawn one guest at a time so PlayerSpawner never drops Guest 2
     local n = 0
+    local wantAppear = (not cfB) and not hbLeave and not iniHas("tp_anim=1")
     for slot, c in ipairs(MP.guests()) do
+        local ca = try(function() return c:GetAddress() end)
         local p = try(function() return c.Pawn end)
+        local pa = valid(p) and try(function() return p:GetAddress() end) or nil
         local isPlayer = valid(p) and name(p):find("BP_Player_C", 1, true) ~= nil
         if isPlayer and not try(function() return helper:IsDeath(p) end) then
             local dd = nil
@@ -8442,20 +8577,23 @@ local function groupTeleport()
                 if valid(gm) then pcall(function() gm:SetMovementMode(1, 0) end) end
                 log(string.format("chain follow: %s un-parked where he is (%.0f m from us, no new character)", name(p), math.sqrt(dd) / 100))
                 n = n + 1
-            elseif respawnGuest(helper, p, mine, (not cfB) and not hbLeave and not iniHas("tp_anim=1"), nil, c, slot) then
-                oldPawns[#oldPawns + 1] = { p = p, n = name(p), at = os.clock() }
+            elseif ca then
+                MP.enqueueGuestSpawn({ pcAddr = ca, oldPawn = p, oldAddr = pa, oldName = name(p), slot = slot, withAppear = wantAppear, why = "group teleport", refillHp = (iniHas("hp_refill=1") and not memendBring) })
                 n = n + 1
             end
-        elseif not isPlayer and memendBring then
-            log("group teleport: guest " .. name(c) .. " has no character -> spawning him next to the host")
-            if respawnGuest(helper, nil, mine, true, nil, c, slot) then n = n + 1 end
+        elseif not isPlayer and ca and (memendBring or not MP.pendingRespawn[ca]) then
+            log("group teleport: guest " .. name(c) .. " has no character -> queuing spawn next to the host")
+            MP.enqueueGuestSpawn({ pcAddr = ca, oldPawn = nil, oldAddr = nil, oldName = nil, slot = slot, withAppear = true, why = "group teleport (recover)" })
+            n = n + 1
         end
     end
-    log("group teleport: " .. n .. " guest(s) brought to the host")
+    log("group teleport: " .. n .. " guest(s) queued to spawn beside the host (staggered)")
     if n > 0 and iniHas("hp_refill=1") and not memendBring then
         local old = {}
         for _, e in ipairs(oldPawns) do if os.clock() - e.at < 3 then old[e.n] = true end end
-        hpRefill = { untilT = os.clock() + 10, done = {}, first = {}, old = old }
+        for _, q in ipairs(MP.spawnQueue) do if q.oldName then old[q.oldName] = true end end
+        if MP.spawnActive and MP.spawnActive.oldName then old[MP.spawnActive.oldName] = true end
+        hpRefill = { untilT = os.clock() + 18, done = {}, first = {}, old = old }
     end
     if n > 0 and iniHas("tp_anim=1") then
         tpaWatch = { at = os.clock(), old = {}, due = {} }
@@ -8564,13 +8702,25 @@ local function keepDying(rested)
         lastProtect = line
         log("keep dying: protect " .. line)
     end
-    -- remove dissolved pawns a few seconds after their replacement was spawned
+    -- remove dissolved pawns a few seconds after their replacement was spawned, NEVER destroying a pawn still possessed by any controller
     for i = #oldPawns, 1, -1 do
         local e = oldPawns[i]
         if os.clock() - e.at > 5 then
             if valid(e.p) then
-                local ok = pcall(function() e.p:K2_DestroyActor() end)
-                log("keep dying: removed the dissolved " .. e.n .. " " .. (ok and "ok" or "FAILED"))
+                local ea = try(function() return e.p:GetAddress() end)
+                local stillPossessed = false
+                if ea then
+                    for _, pc2 in ipairs(FindAllOf("ActionPlayerController_C") or {}) do
+                        local p2 = valid(pc2) and try(function() return pc2.Pawn end) or nil
+                        if valid(p2) and try(function() return p2:GetAddress() end) == ea then stillPossessed = true; break end
+                    end
+                end
+                if stillPossessed then
+                    log("keep dying: skipped destroying " .. e.n .. " (still possessed by a player controller)")
+                else
+                    local ok = pcall(function() e.p:K2_DestroyActor() end)
+                    log("keep dying: removed the dissolved " .. e.n .. " " .. (ok and "ok" or "FAILED"))
+                end
             end
             table.remove(oldPawns, i)
         end
@@ -8629,14 +8779,12 @@ local function keepDying(rested)
     end
     if rested and isHost and (pendingRespawn or next(MP.pendingRespawn) ~= nil) and valid(mine) then
         pendingRespawn = false
-        local spawned = 0
         for slot, c in ipairs(MP.guests()) do
             local ca = try(function() return c:GetAddress() end)
             local cp = try(function() return c.Pawn end)
-            if (ca and MP.pendingRespawn[ca]) or not valid(cp) then
-                if ca then MP.pendingRespawn[ca] = nil end
-                respawnGuest(helper, nil, mine, true, nil, c, slot)
-                spawned = spawned + 1
+            if ca and (MP.pendingRespawn[ca] or not valid(cp)) then
+                MP.pendingRespawn[ca] = nil
+                MP.enqueueGuestSpawn({ pcAddr = ca, oldPawn = nil, oldAddr = nil, oldName = nil, slot = slot, withAppear = true, why = "rest respawn" })
             end
         end
         MP.pendingRespawn = {}
@@ -8644,11 +8792,11 @@ local function keepDying(rested)
     end
     if not rested or not isHost or line == "0" then return end
     for slot, c in ipairs(MP.guests()) do
+        local ca = try(function() return c:GetAddress() end)
         local p = try(function() return c.Pawn end)
         local pa = valid(p) and try(function() return p:GetAddress() end)
-        if valid(p) and pa and tdSet[pa] then
-            respawnGuest(helper, p, mine, true, nil, c, slot)
-            oldPawns[#oldPawns + 1] = { p = p, n = name(p), at = os.clock() }
+        if valid(p) and pa and ca and tdSet[pa] then
+            MP.enqueueGuestSpawn({ pcAddr = ca, oldPawn = p, oldAddr = pa, oldName = name(p), slot = slot, withAppear = true, why = "rest revive" })
             MP.removeTrueDead(pa)
         elseif valid(p) and try(function() return helper:IsDying(p) end) then
             local max = try(function() return helper:GetMaxHealth(p) end)
@@ -10638,9 +10786,9 @@ function fsHostIn()
                 MP.grReady[sk] = os.clock()
                 grReadyAt = MP.grReady[sk]
                 log("guest restore: guest " .. (sender.name or sk) .. " PC reports its levels loaded")
-            elseif kind == 24 or kind == 25 or kind == 26 or kind == 27 or kind == 29 then
+            elseif kind == 24 or kind == 25 or kind == 26 or kind == 27 or kind == 29 or kind == 35 then
                 local okd, ed = pcall(hostDoorIn, kind, data)
-                if not okd then log("door/Mistle relay ERROR " .. tostring(ed):sub(1, 160)) end
+                if not okd then log("door/Mistle/ladder relay ERROR " .. tostring(ed):sub(1, 160)) end
             elseif kind == 19 then
                 local prev = MP.rrGuests[sk]
                 local curR = { done = data // 2, busy = data % 2 == 1, at = os.clock() }
@@ -11940,12 +12088,331 @@ function MP.partyNotifyTick(world)
     end
 end
 
+function MP.spawnQueueTick()
+    local now = os.clock()
+    local gs = appGS()
+    if not valid(gs) or try(function() return gs.Role end) ~= 3 then
+        MP.spawnQueue, MP.spawnActive = {}, nil
+        return
+    end
+    local pc = localPC()
+    local hostPawn = valid(pc) and try(function() return pc.Pawn end) or nil
+    local hostOk = valid(hostPawn) and name(hostPawn):find("BP_Player_C", 1, true) ~= nil
+    local helper = StaticFindObject("/Script/Extensions.Default__CharacterHelper")
+    if not hostOk or not valid(helper) then return end
+
+    local function findGuestPC(addr)
+        for _, c in ipairs(MP.guests()) do
+            if try(function() return c:GetAddress() end) == addr then return c end
+        end
+        return nil
+    end
+
+    local act = MP.spawnActive
+    if act then
+        local c = findGuestPC(act.pcAddr)
+        if not valid(c) then
+            MP.spawnActive = nil
+        else
+            local curP = try(function() return c.Pawn end)
+            local curA = valid(curP) and name(curP):find("BP_Player_C", 1, true) and try(function() return curP:GetAddress() end) or nil
+            if curA and curA ~= act.oldAddr then
+                -- Spawn succeeded! Schedule old pawn removal only now that controller moved to a new pawn.
+                if act.oldPawn and valid(act.oldPawn) and act.oldAddr and act.oldAddr ~= curA then
+                    oldPawns[#oldPawns + 1] = { p = act.oldPawn, n = act.oldName or name(act.oldPawn), at = now }
+                end
+                if act.keepHp and type(act.keepHp) == "number" and act.keepHp > 0 then
+                    local mx = try(function() return helper:GetMaxHealth(curP) end)
+                    local v = (type(mx) == "number" and mx > 0) and math.min(act.keepHp, mx) or act.keepHp
+                    pcall(function() helper:SetHealth(curP, v) end)
+                elseif act.refillHp then
+                    local mx = try(function() return helper:GetMaxHealth(curP) end)
+                    if type(mx) == "number" and mx > 0 then pcall(function() helper:SetHealth(curP, mx) end) end
+                end
+                log(string.format("spawn queue: %s spawned %s (%.1f s, slot %d, %s)", name(c), name(curP), now - act.sentAt, act.slot or 1, act.why or "spawn"))
+                MP.spawnActive = nil
+            elseif now - act.sentAt >= 2.2 then
+                if (act.tries or 1) < 3 then
+                    act.tries = (act.tries or 1) + 1
+                    act.sentAt = nil
+                    log(string.format("spawn queue: %s did not spawn yet -> retry %d (%s)", name(c), act.tries, act.why or "spawn"))
+                else
+                    log(string.format("spawn queue: %s gave up after %d tries (%s)", name(c), act.tries or 3, act.why or "spawn"))
+                    MP.spawnActive = nil
+                end
+            end
+        end
+    end
+
+    if not MP.spawnActive and #MP.spawnQueue > 0 then
+        MP.spawnActive = table.remove(MP.spawnQueue, 1)
+    end
+
+    act = MP.spawnActive
+    if act and not act.sentAt then
+        local c = findGuestPC(act.pcAddr)
+        if not valid(c) then MP.spawnActive = nil; return end
+        local loc = try(function() return hostPawn:K2_GetActorLocation() end)
+        local rot = try(function() return hostPawn:K2_GetActorRotation() end)
+        local fwd = try(function() return hostPawn:GetActorForwardVector() end)
+        local right = try(function() return hostPawn:GetActorRightVector() end)
+        if not (loc and rot and right) then return end
+        local slot = act.slot or MP.guestSlot(c)
+        local at = (act.behind and fwd) and MP.spawnBehindOffset(loc, fwd, right, slot, 160, 110, 10) or MP.spawnOffset(loc, right, slot, 150, 5)
+        local r = { Pitch = 0, Yaw = rot.Yaw, Roll = 0 }
+        local ok, e = pcall(function() helper:RequestPlayerSpawn(hostPawn, c, at, r, r, true, not act.withAppear) end)
+        act.sentAt = now
+        act.tries = act.tries or 1
+        MP.lastSpawnAt = now
+        log(string.format("spawn queue: RequestPlayerSpawn(%s, slot %d, try %d, %s%s) -> %s",
+            name(c), slot, act.tries, act.why or "spawn", act.behind and ", behind host" or "", ok and "called" or ("ERROR " .. tostring(e):sub(1, 120))))
+    end
+end
+
+function MP.summonAllGuests()
+    local gs = appGS()
+    if not valid(gs) or try(function() return gs.Role end) ~= 3 then
+        hudNotice("Only the host can summon guests", 3)
+        return
+    end
+    local guests = MP.guests()
+    if #guests == 0 then
+        hudNotice("No guests connected to summon", 3)
+        return
+    end
+    local pc = localPC()
+    local our = valid(pc) and try(function() return pc.Pawn end) or nil
+    local ourOk = valid(our) and name(our):find("BP_Player_C", 1, true) ~= nil
+    local helper = StaticFindObject("/Script/Extensions.Default__CharacterHelper")
+    if not ourOk or not valid(helper) then
+        hudNotice("Host character not ready yet", 3)
+        return
+    end
+    if unstuckSeqPlaying() then
+        hudNotice("Cannot summon during a cutscene", 3)
+        return
+    end
+    local loc = try(function() return our:K2_GetActorLocation() end)
+    local rot = try(function() return our:K2_GetActorRotation() end)
+    local fwd = try(function() return our:GetActorForwardVector() end)
+    local right = try(function() return our:GetActorRightVector() end)
+    if not (loc and rot and fwd and right) then return end
+
+    local inMemOrHB = valid(FindFirstOf("MuseumUtilityActor")) or hbInBase()
+    local queued, moved = 0, 0
+    -- Clear any pending restore/spawn entries for guests so the host summon takes immediate priority
+    grList = {}
+    MP.spawnQueue = {}
+    MP.spawnActive = nil
+    for slot, c in ipairs(guests) do
+        local ca = try(function() return c:GetAddress() end)
+        local g = try(function() return c.Pawn end)
+        local gOk = valid(g) and name(g):find("BP_Player_C", 1, true) ~= nil
+        local ga = gOk and try(function() return g:GetAddress() end) or nil
+        local ghp = gOk and try(function() return helper:GetHealth(g) end) or nil
+        if inMemOrHB and gOk then
+            local at = MP.spawnBehindOffset(loc, fwd, right, slot, 160, 110, 10)
+            pcall(function() g:K2_TeleportTo(at, { Pitch = 0, Yaw = rot.Yaw, Roll = 0 }) end)
+            local gm = try(function() return g.CharacterMovement end)
+            if valid(gm) then pcall(function() gm:SetMovementMode(1, 0) end) end
+            pcall(function() c:ClientMessage("CoopUnstuck:1:1", FName("None"), 0) end)
+            moved = moved + 1
+        elseif ca then
+            -- Use serialized RequestPlayerSpawn behind host; recovers spectator/pawnless guests too!
+            if MP.pendingRespawn[ca] then MP.pendingRespawn[ca] = nil end
+            if ga then MP.removeTrueDead(ga) end
+            MP.enqueueGuestSpawn({
+                pcAddr = ca,
+                oldPawn = gOk and g or nil,
+                oldAddr = ga,
+                oldName = gOk and name(g) or nil,
+                slot = slot,
+                behind = true,
+                withAppear = false,
+                keepHp = (type(ghp) == "number" and ghp > 0) and ghp or nil,
+                why = "host summon",
+            })
+            pcall(function() c:ClientMessage("CoopUnstuck:1:0", FName("None"), 0) end)
+            queued = queued + 1
+        end
+    end
+    local total = queued + moved
+    log(string.format("party summon: host summoning %d guest(s) behind host (queued=%d, direct=%d)", total, queued, moved))
+    hudNotice(string.format("Summoning %d guest(s) behind you...", total), 3)
+end
+
+-- ---- Synced Left-Side Party HP HUD (shows ALL co-op teammates with server-authoritative HP) ----
+function MP.partyHpHostTick()
+    local now = os.clock()
+    if now - (MP.partyHpHostPollAt or -1000) < 0.4 then return end
+    MP.partyHpHostPollAt = now
+    local gs = appGS()
+    if not valid(gs) or try(function() return gs.Role end) ~= 3 then return end
+    local guests = MP.guests()
+    if #guests == 0 then MP.partyHpSent = ""; return end
+    local helper = StaticFindObject("/Script/Extensions.Default__CharacterHelper")
+    if not valid(helper) then return end
+    local parts = {}
+    for _, c in ipairs(FindAllOf("ActionPlayerController_C") or {}) do
+        if valid(c) then
+            local ps = try(function() return c.PlayerState end)
+            local pn = valid(ps) and try(function() return ps.PlayerName:ToString() end) or nil
+            if type(pn) == "string" and pn ~= "" then
+                local safeN = pn:gsub("[=|;]", " ")
+                local p = try(function() return c.Pawn end)
+                local pOk = valid(p) and name(p):find("BP_Player_C", 1, true) ~= nil
+                local hp, mx, dy = 0, 0, 0
+                if pOk then
+                    hp = try(function() return helper:GetHealth(p) end) or 0
+                    mx = try(function() return helper:GetMaxHealth(p) end) or 0
+                    if try(function() return helper:IsDying(p) end) == true or try(function() return helper:IsDeath(p) end) == true then dy = 1 end
+                else
+                    dy = 2   -- no pawn / spectating
+                end
+                local ihp, imx = math.floor(hp + 0.5), math.floor(mx + 0.5)
+                MP.partyHp[pn] = { hp = ihp, max = imx, dying = dy, at = now }
+                parts[#parts + 1] = string.format("%s=%d|%d|%d", safeN, ihp, imx, dy)
+            end
+        end
+    end
+    table.sort(parts)
+    local msg = table.concat(parts, ";")
+    if msg ~= "" and (msg ~= MP.partyHpSent or now - MP.partyHpSentAt >= 3.0) then
+        MP.partyHpSent = msg
+        MP.partyHpSentAt = now
+        voteSendAll("CoopPartyHP:" .. msg)
+    end
+end
+
+function MP.partyHpReceive(text)
+    if type(text) ~= "string" or text == "" then return end
+    local now = os.clock()
+    for entry in text:gmatch("[^;]+") do
+        local pn, hp, mx, dy = entry:match("^([^=]+)=(%-?%d+)|(%-?%d+)|(%d+)$")
+        if pn and hp and mx then
+            MP.partyHp[pn] = { hp = tonumber(hp) or 0, max = tonumber(mx) or 0, dying = tonumber(dy) or 0, at = now }
+        end
+    end
+end
+
+function MP.partyHudTick()
+    local now = os.clock()
+    if now - MP.partyHudAt < 0.25 then return end
+    MP.partyHudAt = now
+    local gs = appGS()
+    local sm = FindFirstOf("AppSessionManager")
+    local multi = valid(sm) and valid(gs) and try(function() return sm:IsOnlineMultiplay(gs) end) == true
+    local pi = nil
+    for _, w in ipairs(FindAllOf("WDT_PlayerIndicator_C") or {}) do
+        if valid(w) and try(function() return w:IsInViewport() end) == true then pi = w; break end
+    end
+    if not valid(pi) then return end
+    local gInd = try(function() return pi.WDT_GuestIndicator end)
+    local bInd = try(function() return pi.WDT_BuddyIndicator end)
+    if not multi then
+        if MP.partyHudManagedBuddy and valid(bInd) then
+            MP.partyHudManagedBuddy = false
+            local pc0 = localPC()
+            local me0 = valid(pc0) and try(function() return pc0.Pawn end) or nil
+            local helper0 = StaticFindObject("/Script/Extensions.Default__CharacterHelper")
+            local ai0 = (valid(me0) and valid(helper0)) and try(function() return helper0:GetBuddyInstance(me0, 1) end) or nil
+            if not valid(ai0) then pcall(function() bInd:SetVisibility(1) end) end
+        end
+        return
+    end
+    -- Respect game HUD visibility (hide during cutscenes, loading, or FieldMenu)
+    local hpPage = try(function() return pi.WDT_PlayerHPBarPage_92 end)
+    local hudShown = (not valid(hpPage)) or (try(function() return hpPage:GetVisibility() end) ~= 1)
+    if not hudShown or unstuckSeqPlaying() then return end
+
+    local pc = localPC()
+    local me = valid(pc) and try(function() return pc.Pawn end) or nil
+    local helper = StaticFindObject("/Script/Extensions.Default__CharacterHelper")
+    if not valid(helper) then return end
+
+    -- Build live teammate list (all other players excluding local player)
+    local roster = MP.collectRoster()
+    local others = {}
+    local pawnByName = {}
+    for _, p in ipairs(FindAllOf("BP_Player_C") or {}) do
+        if valid(p) then
+            local ps = try(function() return p.PlayerState end)
+            local pn = valid(ps) and try(function() return ps.PlayerName:ToString() end) or nil
+            if type(pn) == "string" and pn ~= "" then pawnByName[pn] = p end
+        end
+    end
+    for _, entry in ipairs(roster.players) do
+        if not entry.isLocal then
+            local p = pawnByName[entry.name]
+            local synced = MP.partyHp[entry.name]
+            local useSync = synced and (now - (synced.at or 0) < 8) and (synced.max > 0 or synced.dying == 2)
+            local hp, mx, dying = 0, 100, false
+            if useSync then
+                hp, mx, dying = synced.hp, math.max(synced.max, 1), (synced.dying == 1)
+            elseif valid(p) then
+                hp = try(function() return helper:GetHealth(p) end) or 0
+                mx = try(function() return helper:GetMaxHealth(p) end) or 100
+                if mx <= 0 then mx = 100 end
+                dying = try(function() return helper:IsDying(p) end) == true or try(function() return helper:IsDeath(p) end) == true
+            end
+            others[#others + 1] = { name = entry.name, isHost = entry.isHost, pawn = p, hp = hp, max = mx, dying = dying, noBody = (useSync and synced.dying == 2) }
+        end
+    end
+
+    -- Align Slot 1 (WDT_GuestIndicator) with whichever human teammate the game's slot 0 already tracks to prevent flicker
+    local native0 = valid(me) and try(function() return helper:GetBuddyInstance(me, 0) end) or nil
+    local native0Addr = valid(native0) and try(function() return native0:GetAddress() end) or nil
+    if native0Addr and #others >= 2 then
+        for i = 2, #others do
+            if valid(others[i].pawn) and try(function() return others[i].pawn:GetAddress() end) == native0Addr then
+                others[1], others[i] = others[i], others[1]
+                break
+            end
+        end
+    end
+
+    local function applySlot(ind, t)
+        if not valid(ind) or not t then return end
+        local label = t.noBody and (t.name .. " [Spectating]") or t.name
+        pcall(function() ind:SetVisibility(4) end)
+        pcall(function() ind:UpdateCharacterNameIndicator(FText(label)) end)
+        pcall(function() ind:ShowDyingIndicator(t.dying == true) end)
+        pcall(function() ind:UpdateHPIndicator(t.hp, t.max) end)
+        local piece = try(function() return ind.WDT_NPCIndicatorFixPositionPiece end)
+        if valid(piece) then
+            pcall(function() piece:UpdatePlayerName(FText(label)) end)
+            pcall(function() piece:UpdatePlayerHpBar(t.hp, t.max) end)
+        end
+    end
+
+    if others[1] and valid(gInd) then
+        applySlot(gInd, others[1])
+    end
+    if others[2] and valid(bInd) then
+        MP.partyHudManagedBuddy = true
+        applySlot(bInd, others[2])
+    elseif MP.partyHudManagedBuddy and valid(bInd) then
+        MP.partyHudManagedBuddy = false
+        local ai1 = valid(me) and try(function() return helper:GetBuddyInstance(me, 1) end) or nil
+        if not valid(ai1) then pcall(function() bInd:SetVisibility(1) end) end
+    end
+end
+
 function MP.partyMenuBuildText()
     local r = MP.collectRoster()
     local count = #r.players
     local maxP = r.maxP
     local pKey = MP.partyKeyLabel("party_menu_key", "F10")
     local uKey = MP.partyKeyLabel("unstuck_key", "F8")
+    local helper = StaticFindObject("/Script/Extensions.Default__CharacterHelper")
+    local pawnByName = {}
+    for _, p in ipairs(FindAllOf("BP_Player_C") or {}) do
+        if valid(p) then
+            local ps = try(function() return p.PlayerState end)
+            local pn = valid(ps) and try(function() return ps.PlayerName:ToString() end) or nil
+            if type(pn) == "string" and pn ~= "" then pawnByName[pn] = p end
+        end
+    end
     local lines = {}
     local shortParts = {}
 
@@ -11956,8 +12423,23 @@ function MP.partyMenuBuildText()
         for i, p in ipairs(r.players) do
             local tag = p.isHost and "[HOST]" or "[GUEST]"
             local you = p.isLocal and " (You)" or ""
-            local ping = (not p.isLocal and p.pingMs) and string.format("   %d ms", p.pingMs) or ""
-            lines[#lines + 1] = string.format("%d. %s  %s%s%s", i, p.name, tag, you, ping)
+            local ping = (not p.isLocal and p.pingMs) and string.format("  %dms", p.pingMs) or ""
+            local hpStr = ""
+            local synced = MP.partyHp[p.name]
+            local pw = pawnByName[p.name]
+            if synced and (os.clock() - (synced.at or 0) < 10) then
+                if synced.dying == 2 then hpStr = "  [SPECTATING]"
+                elseif synced.max > 0 then hpStr = string.format("  HP %d/%d", synced.hp, synced.max) end
+            elseif valid(pw) and valid(helper) then
+                local chp = try(function() return helper:GetHealth(pw) end)
+                local cmx = try(function() return helper:GetMaxHealth(pw) end)
+                if type(chp) == "number" and type(cmx) == "number" and cmx > 0 then
+                    hpStr = string.format("  HP %d/%d", math.floor(chp + 0.5), math.floor(cmx + 0.5))
+                end
+            elseif r.isHost and not p.isLocal then
+                hpStr = "  [NO BODY]"
+            end
+            lines[#lines + 1] = string.format("%d. %s %s%s%s%s", i, p.name, tag, you, hpStr, ping)
             shortParts[#shortParts + 1] = p.name .. (p.isHost and " [HOST]" or "")
         end
         for slot = count + 1, maxP do
@@ -11974,15 +12456,16 @@ function MP.partyMenuBuildText()
         lines[#lines + 1] = "Send a Distress Signal to host, or Search to join"
     end
 
+    local canSummon = r.multi and r.isHost and (#MP.guests() > 0)
     lines[#lines + 1] = ""
-    local footer = pKey .. ": Close"
-    if uKey:lower() ~= "off" then footer = footer .. "   |   " .. uKey .. ": Unstuck" end
+    local footer = canSummon and ("Summon All: Bring guests behind you  |  " .. pKey .. ": Close") or (pKey .. ": Close")
+    if not canSummon and uKey:lower() ~= "off" then footer = footer .. "   |   " .. uKey .. ": Unstuck" end
     lines[#lines + 1] = footer
 
     local compact = r.multi
         and string.format("Lobby (%d/%d): %s", count, maxP, table.concat(shortParts, ", "))
         or string.format("Seamless Co-op Solo (Max %d)", maxP)
-    return table.concat(lines, "\n"), compact
+    return table.concat(lines, "\n"), compact, canSummon
 end
 
 function MP.partyMenuStyle(w)
@@ -11998,14 +12481,15 @@ function MP.partyMenuStyle(w)
     pcall(function() w.HeaderText:RefleshTextBlock() end)
 end
 
-function MP.partyMenuApplyText(w, text)
+function MP.partyMenuApplyText(w, text, canSummon)
     pcall(function() w.HeaderText:SetText(FText(text)) end)
     pcall(function() w.DetailText:SetText(FText("")) end)
     for _, tbn in ipairs({ "HeaderText", "DetailText" }) do
         pcall(function() w[tbn]:RefleshTextBlock() end)
         pcall(function() w[tbn]:SetVisibility(4) end)
     end
-    for _, b in ipairs({ { "Yes", "OK" }, { "No", "Close" } }) do
+    local yesLabel = canSummon and "Summon All" or "OK"
+    for _, b in ipairs({ { "Yes", yesLabel }, { "No", "Close" } }) do
         local btn = try(function() return w[b[1]] end)
         if valid(btn) then
             pcall(function() btn:SetCaptionText(FText(b[2])) end)
@@ -12025,7 +12509,7 @@ function MP.partyMenuClose(why)
 end
 
 function MP.partyMenuOpen()
-    local text, compact = MP.partyMenuBuildText()
+    local text, compact, canSummon = MP.partyMenuBuildText()
     if voteDialog then
         log("party menu: vote dialog active -> showing HUD summary instead")
         pcall(hudNotice, compact, 3)
@@ -12047,8 +12531,8 @@ function MP.partyMenuOpen()
         pcall(hudNotice, compact, 3)
         return
     end
-    MP.partyDialog = { at = os.clock(), refreshAt = os.clock(), text = text, compact = compact, before = before }
-    log("party menu: opened")
+    MP.partyDialog = { at = os.clock(), refreshAt = os.clock(), text = text, compact = compact, canSummon = canSummon, before = before }
+    log("party menu: opened" .. (canSummon and " (host summon available)" or ""))
 end
 
 function MP.partyMenuTick(world)
@@ -12087,7 +12571,7 @@ function MP.partyMenuTick(world)
         if pick then
             d.w = pick
             d.wa = try(function() return pick:GetAddress() end)
-            MP.partyMenuApplyText(pick, d.text)
+            MP.partyMenuApplyText(pick, d.text, d.canSummon)
             pcall(MP.partyMenuStyle, pick)
             d.refreshAt = now
         elseif now - d.at > 1.5 then
@@ -12104,20 +12588,23 @@ function MP.partyMenuTick(world)
     if alive then
         if now - (d.refreshAt or 0) >= 1.0 then
             d.refreshAt = now
-            local newText, newCompact = MP.partyMenuBuildText()
+            local newText, newCompact, newSummon = MP.partyMenuBuildText()
             d.compact = newCompact
-            if newText ~= d.text then
+            if newText ~= d.text or newSummon ~= d.canSummon then
                 d.text = newText
-                MP.partyMenuApplyText(w, d.text)
+                d.canSummon = newSummon
+                MP.partyMenuApplyText(w, d.text, d.canSummon)
             end
         end
         local cur = try(function() return w.HeaderText:GetText():ToString() end)
-        if cur ~= d.text then MP.partyMenuApplyText(w, d.text) end
+        if cur ~= d.text then MP.partyMenuApplyText(w, d.text, d.canSummon) end
     end
 
     local opt = voteDecision(d)
     if opt then
+        local doSummon = (opt == 1 and d.canSummon)
         MP.partyMenuClose("button " .. tostring(opt))
+        if doSummon then pcall(MP.summonAllGuests) end
         return
     end
 
@@ -14970,6 +15457,9 @@ coopLoopGT(200, function()
         local okk, ek = pcall(keepDying, rested)
         pcall(sendTpInfo)
         local okt, et = pcall(groupTeleport)
+        if not coopLoading then pcall(MP.spawnQueueTick) end
+        if not coopLoading then pcall(MP.partyHpHostTick) end
+        if not coopLoading then pcall(MP.partyHudTick) end
         if not okt and not teleportErr then teleportErr = true; log("group teleport ERROR " .. tostring(et):sub(1, 160)) end
         if not okk and not keepErr then keepErr = true; log("keep dying ERROR " .. tostring(ek):sub(1, 160)) end
         if not okr and not respawnErr then respawnErr = true; log("group respawn ERROR " .. tostring(er):sub(1, 160)) end
