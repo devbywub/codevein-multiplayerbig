@@ -116,5 +116,5 @@ emote_gamepad_key = Gamepad_LeftShoulder+Gamepad_DPad_Down
 ; Play synced .mp3/.wav music when an emote has a matching audio file (on / off).
 emote_audio = on
 
-; Volume for custom emote music (0 to 100).
-emote_volume = 70
+; Volume for custom emote music (0 to 100, default 25).
+emote_volume = 25

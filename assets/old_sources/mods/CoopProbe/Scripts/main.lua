@@ -12411,6 +12411,46 @@ function MP.partyHudTick()
     if valid(gInd) then pcall(function() gInd:SetVisibility(1) end) end
 end
 
+function MP.partyGetVol()
+    if type(MP._audioVol) == "number" then return MP._audioVol end
+    local v = tonumber(iniValue("emote_volume") or "")
+    if not v or v < 0 or v > 100 then v = 25 end
+    MP._audioVol = math.floor(v + 0.5)
+    return MP._audioVol
+end
+
+function MP.partySaveVol(v)
+    v = math.max(0, math.min(100, math.floor((tonumber(v) or 25) + 0.5)))
+    MP._audioVol = v
+    local function patchIni(path, key, valStr, sep)
+        local rf = io.open(path, "r")
+        if not rf then return end
+        local txt = rf:read("*a") or ""
+        rf:close()
+        local replaced = false
+        local out = {}
+        for line in (txt .. "\n"):gmatch("(.-)\n") do
+            if line:match("^%s*" .. key .. "%s*=") then
+                out[#out + 1] = key .. sep .. valStr
+                replaced = true
+            else
+                out[#out + 1] = line
+            end
+        end
+        if not replaced then out[#out + 1] = key .. sep .. valStr end
+        local wf = io.open(path, "w")
+        if wf then wf:write(table.concat(out, "\n")); wf:close() end
+    end
+    patchIni(WIN64 .. "\\plugins\\CoopNative.ini", "emote_volume", tostring(v), "=")
+    patchIni(WIN64 .. "\\seamless_coop_settings.ini", "emote_volume", tostring(v), " = ")
+end
+
+function MP.partyVolBar(v)
+    local filled = math.floor((v + 5) / 10)
+    if filled < 0 then filled = 0 elseif filled > 10 then filled = 10 end
+    return "[" .. string.rep("#", filled) .. string.rep("-", 10 - filled) .. "] " .. tostring(v) .. "%"
+end
+
 function MP.partyMenuBuildText()
     local r = MP.collectRoster()
     local count = #r.players
@@ -12470,7 +12510,9 @@ function MP.partyMenuBuildText()
     end
 
     local canSummon = r.multi and r.isHost and (#MP.guests() > 0)
+    local vol = MP.partyGetVol()
     lines[#lines + 1] = ""
+    lines[#lines + 1] = "Audio Volume:  " .. MP.partyVolBar(vol) .. "   (-/+ or LB/RB, M: Mute)"
     local footer = canSummon and ("Summon All: Bring guests behind you  |  " .. pKey .. ": Close") or (pKey .. ": Close")
     if not canSummon and uKey:lower() ~= "off" then footer = footer .. "   |   " .. uKey .. ": Unstuck" end
     lines[#lines + 1] = footer
@@ -12512,6 +12554,8 @@ function MP.partyMenuApplyText(w, text, canSummon)
 end
 
 function MP.partyMenuClose(why)
+    os.remove(WIN64 .. "\\plugins\\CoopNative.partyopen")
+    os.remove(WIN64 .. "\\plugins\\CoopNative.partyvol")
     local d = MP.partyDialog
     if not d then return end
     MP.partyDialog = nil
@@ -12537,6 +12581,7 @@ function MP.partyMenuOpen()
         end
     end
     os.remove(WIN64 .. "\\plugins\\CoopNative.dialogdecide")
+    os.remove(WIN64 .. "\\plugins\\CoopNative.partyvol")
     local caller = FindFirstOf("BP_FieldIndicatorUIComponent_C")
     local uih = StaticFindObject("/Script/Extensions.Default__UIHelper")
     local ok, e = pcall(function() uih:OpenGeneralYesNoDialog(caller, FName("GeneralYesNoDialog"), 7, 0, FName("CoopPartyMenu"), "") end)
@@ -12545,6 +12590,8 @@ function MP.partyMenuOpen()
         pcall(hudNotice, compact, 3)
         return
     end
+    local fo = io.open(WIN64 .. "\\plugins\\CoopNative.partyopen", "w")
+    if fo then fo:write("1\n"); fo:close() end
     MP.partyDialog = { at = os.clock(), refreshAt = os.clock(), text = text, compact = compact, canSummon = canSummon, before = before }
     log("party menu: opened" .. (canSummon and " (host summon available)" or ""))
 end
@@ -12573,6 +12620,23 @@ function MP.partyMenuTick(world)
     local d = MP.partyDialog
     if not d then return end
     if voteDialog then MP.partyMenuClose("vote dialog active"); return end
+
+    -- Fast poll for live volume adjustments (-/+ / LB/RB / M) while F10 is open
+    if now - (MP.partyVolPollAt or -1000) >= 0.08 then
+        MP.partyVolPollAt = now
+        local vp = WIN64 .. "\\plugins\\CoopNative.partyvol"
+        local vf = io.open(vp, "r")
+        if vf then
+            local nv = tonumber((vf:read("*l") or ""):gsub("%s+", ""))
+            vf:close(); os.remove(vp)
+            if nv then
+                MP.partySaveVol(nv)
+                local nt, nc, ns = MP.partyMenuBuildText()
+                d.text = nt; d.compact = nc; d.canSummon = ns
+                if d.w and valid(d.w) then MP.partyMenuApplyText(d.w, d.text, d.canSummon) end
+            end
+        end
+    end
 
     if not d.w then
         local pick
@@ -12626,7 +12690,7 @@ function MP.partyMenuTick(world)
     local inVp = alive and try(function() return w:IsInViewport() end) == true
     if (active or inVp) and not d.seenOpen then d.seenOpen = true end
     if not alive or (d.seenOpen and not active and not inVp) then
-        MP.partyDialog = nil
+        MP.partyMenuClose(nil)
     end
 end
 

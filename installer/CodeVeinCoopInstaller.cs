@@ -2,15 +2,25 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Net;
+using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Win32;
+
+[assembly: AssemblyTitle("Code Vein Seamless Co-op 3P Installer")]
+[assembly: AssemblyDescription("Installer and Auto-Updater for Code Vein 3-Player Seamless Co-op Mod")]
+[assembly: AssemblyCompany("CodeVein Seamless Co-op Community")]
+[assembly: AssemblyProduct("Code Vein Seamless Co-op 3P")]
+[assembly: AssemblyCopyright("Copyright (c) 2026 CodeVein Seamless Co-op")]
+[assembly: AssemblyVersion("1.0.11.0")]
+[assembly: AssemblyFileVersion("1.0.11.0")]
 
 namespace CodeVeinCoopInstaller
 {
@@ -26,31 +36,183 @@ namespace CodeVeinCoopInstaller
         }
     }
 
+    internal static class DrawUtil
+    {
+        public static GraphicsPath RoundedRect(Rectangle r, int radius)
+        {
+            var gp = new GraphicsPath();
+            int d = radius * 2;
+            if (d > r.Width) d = r.Width;
+            if (d > r.Height) d = r.Height;
+            gp.AddArc(r.X, r.Y, d, d, 180, 90);
+            gp.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            gp.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            gp.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            gp.CloseFigure();
+            return gp;
+        }
+    }
+
+    internal class ModernCard : Panel
+    {
+        public string Title { get; set; }
+        public Color BorderColor { get; set; }
+        public Color TitleColor { get; set; }
+        public ModernCard()
+        {
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Parent != null ? Parent.BackColor : Color.FromArgb(14, 15, 22));
+            var rc = new Rectangle(0, 0, Width - 1, Height - 1);
+            using (var gp = DrawUtil.RoundedRect(rc, 10))
+            using (var br = new SolidBrush(BackColor))
+            using (var pen = new Pen(BorderColor, 1f))
+            {
+                g.FillPath(br, gp);
+                g.DrawPath(pen, gp);
+            }
+            if (!string.IsNullOrEmpty(Title))
+            {
+                using (var f = new Font("Segoe UI Semibold", 8.0f, FontStyle.Bold))
+                using (var br = new SolidBrush(TitleColor))
+                    g.DrawString(Title, f, br, 15, 9);
+            }
+        }
+    }
+
+    internal class ModernButton : Button
+    {
+        private bool hovered;
+        public Color BaseColor { get; set; }
+        public Color HoverColor { get; set; }
+        public Color BorderCol { get; set; }
+        public int Radius { get; set; }
+
+        public ModernButton()
+        {
+            FlatStyle = FlatStyle.Flat;
+            FlatAppearance.BorderSize = 0;
+            Cursor = Cursors.Hand;
+            Radius = 7;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
+        }
+        protected override void OnMouseEnter(EventArgs e) { hovered = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hovered = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Parent != null ? Parent.BackColor : Color.FromArgb(14, 15, 22));
+            Color fill = !Enabled ? Color.FromArgb(34, 36, 46) : (hovered ? HoverColor : BaseColor);
+            Color fg = !Enabled ? Color.FromArgb(108, 114, 130) : ForeColor;
+            var rc = new Rectangle(0, 0, Width - 1, Height - 1);
+            using (var gp = DrawUtil.RoundedRect(rc, Radius))
+            using (var br = new SolidBrush(fill))
+            using (var pen = new Pen(!Enabled ? Color.FromArgb(46, 50, 64) : BorderCol, 1f))
+            {
+                g.FillPath(br, gp);
+                g.DrawPath(pen, gp);
+            }
+            TextRenderer.DrawText(g, Text, Font, rc, fg, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        }
+    }
+
+    internal class PillBadge : Control
+    {
+        private Color pillColor = Color.FromArgb(240, 182, 68);
+        public Color PillColor { get { return pillColor; } set { pillColor = value; Invalidate(); } }
+        public PillBadge()
+        {
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+        }
+        protected override void OnTextChanged(EventArgs e) { Invalidate(); base.OnTextChanged(e); }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            var rc = new Rectangle(1, 1, Width - 3, Height - 3);
+            using (var gp = DrawUtil.RoundedRect(rc, (Height - 3) / 2))
+            using (var br = new SolidBrush(Color.FromArgb(38, pillColor)))
+            using (var pen = new Pen(Color.FromArgb(170, pillColor), 1.2f))
+            {
+                g.FillPath(br, gp);
+                g.DrawPath(pen, gp);
+            }
+            using (var dot = new SolidBrush(pillColor))
+                g.FillEllipse(dot, 12, (Height - 7) / 2, 7, 7);
+            var trc = new Rectangle(22, 0, Width - 26, Height);
+            TextRenderer.DrawText(g, Text, Font, trc, pillColor, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        }
+    }
+
+    internal class CrimsonProgressBar : Control
+    {
+        private int val;
+        public int Value { get { return val; } set { val = Math.Max(0, Math.Min(100, value)); Invalidate(); } }
+        public CrimsonProgressBar()
+        {
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Parent != null ? Parent.BackColor : Color.FromArgb(14, 15, 22));
+            var rc = new Rectangle(0, 0, Width - 1, Height - 1);
+            using (var gp = DrawUtil.RoundedRect(rc, Height / 2))
+            using (var br = new SolidBrush(Color.FromArgb(24, 26, 36)))
+            using (var pen = new Pen(Color.FromArgb(52, 56, 74), 1f))
+            {
+                g.FillPath(br, gp);
+                if (val > 0)
+                {
+                    int fw = Math.Max(Height, (int)(Width * (val / 100.0)));
+                    if (fw > Width - 1) fw = Width - 1;
+                    var frc = new Rectangle(0, 0, fw, Height - 1);
+                    using (var fgp = DrawUtil.RoundedRect(frc, Height / 2))
+                    using (var fbr = new LinearGradientBrush(frc, Color.FromArgb(196, 34, 58), Color.FromArgb(238, 72, 96), 0f))
+                        g.FillPath(fbr, fgp);
+                }
+                g.DrawPath(pen, gp);
+            }
+        }
+    }
+
     public class MainForm : Form
     {
         private const string DEFAULT_REPO = "https://github.com/devbywub/codevein-multiplayerbig";
         private const string DEFAULT_BRANCH = "master";
         private const string DEFAULT_DISCORD_APP_ID = "1586145802655506515";
 
-        // Theme colors (Code Vein crimson & obsidian)
-        private static readonly Color BgDark = Color.FromArgb(18, 19, 26);
-        private static readonly Color CardBg = Color.FromArgb(27, 29, 40);
-        private static readonly Color InputBg = Color.FromArgb(16, 17, 24);
-        private static readonly Color BorderCol = Color.FromArgb(52, 56, 74);
-        private static readonly Color AccentRed = Color.FromArgb(201, 42, 62);
-        private static readonly Color AccentRedHover = Color.FromArgb(224, 58, 79);
-        private static readonly Color BtnDark = Color.FromArgb(42, 46, 62);
-        private static readonly Color TextLight = Color.FromArgb(238, 240, 246);
-        private static readonly Color TextMuted = Color.FromArgb(156, 163, 182);
-        private static readonly Color OkGreen = Color.FromArgb(74, 210, 126);
-        private static readonly Color WarnAmber = Color.FromArgb(240, 182, 68);
+        // Refined Code Vein obsidian & blood-crimson palette
+        private static readonly Color BgDark = Color.FromArgb(13, 14, 20);
+        private static readonly Color CardBg = Color.FromArgb(22, 24, 34);
+        private static readonly Color InputBg = Color.FromArgb(15, 16, 24);
+        private static readonly Color BorderCol = Color.FromArgb(46, 50, 68);
+        private static readonly Color AccentRed = Color.FromArgb(204, 36, 60);
+        private static readonly Color AccentRedHover = Color.FromArgb(228, 52, 78);
+        private static readonly Color BtnDark = Color.FromArgb(35, 39, 54);
+        private static readonly Color BtnDarkHover = Color.FromArgb(48, 53, 72);
+        private static readonly Color TextLight = Color.FromArgb(240, 242, 248);
+        private static readonly Color TextMuted = Color.FromArgb(152, 160, 182);
+        private static readonly Color OkGreen = Color.FromArgb(72, 212, 128);
+        private static readonly Color WarnAmber = Color.FromArgb(242, 184, 68);
 
         private TextBox txtGamePath, txtRepo, txtBranch, txtPassword, txtDiscordId, txtPartyKey, txtUnstuckKey;
         private ComboBox cmbMaxPlayers;
         private CheckBox chkTeleportVote, chkMemoryVote, chkPartnerVote, chkSharedRewards, chkGuestProgress, chkDiscordOn;
-        private Label lblStatusBadge, lblGameDetect, lblVersionInfo;
-        private Button btnBrowse, btnCheckUpdate, btnInstallOnline, btnInstallLocal, btnSaveSettings, btnUninstall, btnLaunch, btnDiscordHelp;
-        private ProgressBar progressBar;
+        private PillBadge badgeStatus;
+        private Label lblGameDetect, lblVersionInfo;
+        private ModernButton btnBrowse, btnCheckUpdate, btnInstallOnline, btnInstallLocal, btnSaveSettings, btnUninstall, btnLaunch, btnDiscordHelp;
+        private CrimsonProgressBar progressBar;
         private TextBox txtLog;
         private bool busy;
         private string latestCommitSha = "";
@@ -58,16 +220,17 @@ namespace CodeVeinCoopInstaller
 
         public MainForm()
         {
-            Text = "Code Vein Seamless Co-op 3P — Installer & Updater";
-            Size = new Size(740, 740);
-            MinimumSize = new Size(740, 740);
-            MaximumSize = new Size(740, 740);
+            Text = "Code Vein Seamless Co-op 3P — Launcher & Updater";
+            Size = new Size(760, 760);
+            MinimumSize = new Size(760, 760);
+            MaximumSize = new Size(760, 760);
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = BgDark;
             ForeColor = TextLight;
             Font = new Font("Segoe UI", 9.5f);
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
             BuildUI();
             AutoDetectGame();
@@ -77,75 +240,92 @@ namespace CodeVeinCoopInstaller
 
         private void BuildUI()
         {
-            // Header panel
-            var header = new Panel { Dock = DockStyle.Top, Height = 72, BackColor = Color.FromArgb(24, 20, 28) };
-            var accentBar = new Panel { Dock = DockStyle.Bottom, Height = 3, BackColor = AccentRed };
-            header.Controls.Add(accentBar);
+            // Sleek Crimson Blood-Mist Gradient Header with Blood Crystal Emblem
+            var header = new Panel { Dock = DockStyle.Top, Height = 86, BackColor = Color.FromArgb(22, 16, 26) };
+            header.Paint += (s, e) =>
+            {
+                var g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                var rc = new Rectangle(0, 0, header.Width, header.Height);
+                using (var bg = new LinearGradientBrush(rc, Color.FromArgb(36, 15, 25), Color.FromArgb(15, 16, 24), 12f))
+                    g.FillRectangle(bg, rc);
+                // Crimson bottom accent gradient
+                using (var line = new LinearGradientBrush(new Rectangle(0, header.Height - 3, header.Width, 3), AccentRed, Color.FromArgb(90, 20, 38), 0f))
+                    g.FillRectangle(line, 0, header.Height - 3, header.Width, 3);
+                // Blood Crystal Emblem on the left
+                var diamond = new[] { new PointF(38, 17), new PointF(56, 42), new PointF(38, 67), new PointF(20, 42) };
+                using (var dbr = new LinearGradientBrush(new Rectangle(20, 17, 36, 50), Color.FromArgb(238, 60, 86), Color.FromArgb(148, 18, 38), 60f))
+                    g.FillPolygon(dbr, diamond);
+                using (var facet = new SolidBrush(Color.FromArgb(65, 255, 220, 225)))
+                    g.FillPolygon(facet, new[] { new PointF(38, 17), new PointF(38, 42), new PointF(20, 42) });
+                using (var pen = new Pen(Color.FromArgb(180, 255, 145, 165), 1.4f))
+                    g.DrawPolygon(pen, diamond);
+            };
 
             var lblTitle = new Label
             {
-                Text = "CODE VEIN — SEAMLESS CO-OP (3P)",
-                Font = new Font("Segoe UI Semibold", 15f, FontStyle.Bold),
+                Text = "CODE VEIN  —  SEAMLESS CO-OP 3P",
+                Font = new Font("Segoe UI Semibold", 14.5f, FontStyle.Bold),
                 ForeColor = TextLight,
-                Location = new Point(20, 12),
+                BackColor = Color.Transparent,
+                Location = new Point(72, 18),
                 AutoSize = true
             };
             var lblSub = new Label
             {
-                Text = "3-Player Co-op  •  F10 Lobby  •  F7 / LB+Down Emotes  •  Discord Invites",
+                Text = "3-Player Story Co-op  •  Synced Party HUD  •  Discord Invites  •  Auto-Updater",
                 Font = new Font("Segoe UI", 8.8f),
                 ForeColor = TextMuted,
-                Location = new Point(22, 42),
+                BackColor = Color.Transparent,
+                Location = new Point(74, 48),
                 AutoSize = true
             };
-            lblStatusBadge = new Label
+            badgeStatus = new PillBadge
             {
                 Text = "Checking...",
-                Font = new Font("Segoe UI Semibold", 9f, FontStyle.Bold),
-                ForeColor = WarnAmber,
-                AutoSize = false,
-                TextAlign = ContentAlignment.MiddleRight,
-                Location = new Point(470, 22),
-                Size = new Size(240, 24)
+                Font = new Font("Segoe UI Semibold", 8.5f, FontStyle.Bold),
+                PillColor = WarnAmber,
+                Location = new Point(558, 28),
+                Size = new Size(168, 28)
             };
-            header.Controls.AddRange(new Control[] { lblTitle, lblSub, lblStatusBadge });
+            header.Controls.AddRange(new Control[] { lblTitle, lblSub, badgeStatus });
             Controls.Add(header);
 
-            int y = 86;
+            int y = 100;
 
             // Card 1: Game Location
-            var cardGame = MakeCard(18, y, 688, 86, "1. CODE VEIN FOLDER (Win64)");
-            txtGamePath = MakeTextBox(14, 30, 560);
+            var cardGame = MakeCard(20, y, 704, 90, "01 · CODE VEIN FOLDER (Win64)");
+            txtGamePath = MakeTextBox(16, 32, 566);
             txtGamePath.TextChanged += (s, e) => { ValidateGamePathUI(); LoadSettingsFromGame(); RefreshInstalledInfo(); };
-            btnBrowse = MakeButton("Browse...", 582, 29, 92, 27, BtnDark);
+            btnBrowse = MakeButton("Browse...", 592, 30, 96, 28, BtnDark, BtnDarkHover);
             btnBrowse.Click += (s, e) => BrowseGameFolder();
-            lblGameDetect = new Label { Location = new Point(14, 60), Size = new Size(660, 18), Font = new Font("Segoe UI", 8.5f), ForeColor = TextMuted };
+            lblGameDetect = new Label { Location = new Point(16, 63), Size = new Size(670, 18), Font = new Font("Segoe UI", 8.4f), ForeColor = TextMuted, BackColor = Color.Transparent };
             cardGame.Controls.AddRange(new Control[] { txtGamePath, btnBrowse, lblGameDetect });
             Controls.Add(cardGame);
-            y += 96;
+            y += 102;
 
             // Card 2: GitHub Repository & Updates
-            var cardRepo = MakeCard(18, y, 688, 88, "2. REPOSITORY & AUTO-UPDATE");
-            var lblR = MakeMutedLabel("GitHub Repo:", 14, 32);
-            txtRepo = MakeTextBox(98, 29, 340);
+            var cardRepo = MakeCard(20, y, 704, 92, "02 · REPOSITORY & AUTO-UPDATE");
+            var lblR = MakeMutedLabel("GitHub Repo:", 16, 35);
+            txtRepo = MakeTextBox(102, 32, 344);
             txtRepo.Text = DEFAULT_REPO;
-            var lblB = MakeMutedLabel("Branch:", 446, 32);
-            txtBranch = MakeTextBox(496, 29, 76);
+            var lblB = MakeMutedLabel("Branch:", 456, 35);
+            txtBranch = MakeTextBox(506, 32, 74);
             txtBranch.Text = DEFAULT_BRANCH;
-            btnCheckUpdate = MakeButton("Check Updates", 578, 28, 98, 27, BtnDark);
+            btnCheckUpdate = MakeButton("Check Updates", 590, 30, 98, 28, BtnDark, BtnDarkHover);
             btnCheckUpdate.Click += async (s, e) => await CheckForUpdatesAsync();
-            lblVersionInfo = new Label { Location = new Point(14, 61), Size = new Size(660, 18), Font = new Font("Segoe UI", 8.5f), ForeColor = TextMuted, Text = "Installed version: unknown" };
+            lblVersionInfo = new Label { Location = new Point(16, 64), Size = new Size(670, 18), Font = new Font("Segoe UI", 8.4f), ForeColor = TextMuted, BackColor = Color.Transparent, Text = "Installed version: unknown" };
             cardRepo.Controls.AddRange(new Control[] { lblR, txtRepo, lblB, txtBranch, btnCheckUpdate, lblVersionInfo });
             Controls.Add(cardRepo);
-            y += 98;
+            y += 104;
 
             // Card 3: Co-op & Discord Settings
-            var cardSet = MakeCard(18, y, 688, 174, "3. CO-OP & DISCORD SETTINGS (saved to seamless_coop_settings.ini)");
+            var cardSet = MakeCard(20, y, 704, 178, "03 · CO-OP & DISCORD SETTINGS (saved to seamless_coop_settings.ini)");
 
-            var l1 = MakeMutedLabel("Max Players:", 14, 34);
+            var l1 = MakeMutedLabel("Max Players:", 16, 36);
             cmbMaxPlayers = new ComboBox
             {
-                Location = new Point(98, 31),
+                Location = new Point(102, 33),
                 Width = 64,
                 DropDownStyle = ComboBoxStyle.DropDownList,
                 BackColor = InputBg,
@@ -155,38 +335,39 @@ namespace CodeVeinCoopInstaller
             cmbMaxPlayers.Items.AddRange(new object[] { "2", "3", "4" });
             cmbMaxPlayers.SelectedItem = "3";
 
-            var l2 = MakeMutedLabel("Password:", 176, 34);
-            txtPassword = MakeTextBox(242, 31, 172);
+            var l2 = MakeMutedLabel("Password:", 180, 36);
+            txtPassword = MakeTextBox(246, 33, 178);
             txtPassword.Text = "omnitest";
 
-            var l3 = MakeMutedLabel("Lobby Key:", 428, 34);
-            txtPartyKey = MakeTextBox(496, 31, 56);
+            var l3 = MakeMutedLabel("Lobby Key:", 436, 36);
+            txtPartyKey = MakeTextBox(504, 33, 58);
             txtPartyKey.Text = "F10";
 
-            var l4 = MakeMutedLabel("Unstuck:", 562, 34);
-            txtUnstuckKey = MakeTextBox(618, 31, 56);
+            var l4 = MakeMutedLabel("Unstuck:", 574, 36);
+            txtUnstuckKey = MakeTextBox(630, 33, 58);
             txtUnstuckKey.Text = "F8";
 
-            var l5 = MakeMutedLabel("Discord App ID:", 14, 68);
-            txtDiscordId = MakeTextBox(112, 65, 250);
+            var l5 = MakeMutedLabel("Discord App ID:", 16, 72);
+            txtDiscordId = MakeTextBox(116, 69, 252);
             txtDiscordId.Text = DEFAULT_DISCORD_APP_ID;
-            btnDiscordHelp = MakeButton("Get App ID", 370, 64, 88, 26, BtnDark);
+            btnDiscordHelp = MakeButton("Get App ID", 376, 67, 88, 27, BtnDark, BtnDarkHover);
             btnDiscordHelp.Click += (s, e) => OpenUrl("https://discord.com/developers/applications");
-            chkDiscordOn = MakeCheck("Discord Rich Presence & Invites", 472, 67, true);
+            chkDiscordOn = MakeCheck("Discord Rich Presence & Invites", 478, 70, true);
 
-            chkTeleportVote = MakeCheck("Teleport Vote", 16, 106, true);
-            chkMemoryVote = MakeCheck("Memory Vote", 142, 106, true);
-            chkPartnerVote = MakeCheck("Partner Vote", 268, 106, true);
-            chkSharedRewards = MakeCheck("Shared Boss Rewards", 390, 106, true);
-            chkGuestProgress = MakeCheck("Guest Story Progress", 548, 106, true);
+            chkTeleportVote = MakeCheck("Teleport Vote", 18, 110, true);
+            chkMemoryVote = MakeCheck("Memory Vote", 144, 110, true);
+            chkPartnerVote = MakeCheck("Partner Vote", 270, 110, true);
+            chkSharedRewards = MakeCheck("Shared Boss Rewards", 392, 110, true);
+            chkGuestProgress = MakeCheck("Guest Story Progress", 554, 110, true);
 
             var lblTip = new Label
             {
-                Location = new Point(14, 140),
-                Size = new Size(660, 22),
+                Location = new Point(16, 144),
+                Size = new Size(672, 22),
                 Font = new Font("Segoe UI", 8.2f),
                 ForeColor = TextMuted,
-                Text = "Tip: Share the same Password & Discord App ID with all friends. Updating preserves your existing settings."
+                BackColor = Color.Transparent,
+                Text = "Tip: Share the same Password & Discord App ID with your squad. Updating preserves your settings automatically."
             };
 
             cardSet.Controls.AddRange(new Control[]
@@ -196,76 +377,71 @@ namespace CodeVeinCoopInstaller
                 chkTeleportVote, chkMemoryVote, chkPartnerVote, chkSharedRewards, chkGuestProgress, lblTip
             });
             Controls.Add(cardSet);
-            y += 184;
+            y += 190;
 
-            // Action Buttons Row
-            btnInstallOnline = MakeButton("Install / Update from GitHub", 18, y, 210, 38, AccentRed);
-            btnInstallOnline.Font = new Font("Segoe UI Semibold", 9.5f, FontStyle.Bold);
-            btnInstallOnline.MouseEnter += (s, e) => { if (btnInstallOnline.Enabled) btnInstallOnline.BackColor = AccentRedHover; };
-            btnInstallOnline.MouseLeave += (s, e) => { btnInstallOnline.BackColor = AccentRed; };
+            // Primary Action Buttons Row
+            btnInstallOnline = MakeButton("Install / Update from GitHub", 20, y, 220, 40, AccentRed, AccentRedHover);
+            btnInstallOnline.Font = new Font("Segoe UI Semibold", 9.6f, FontStyle.Bold);
+            btnInstallOnline.BorderCol = Color.FromArgb(240, 88, 112);
             btnInstallOnline.Click += async (s, e) => await InstallFromGitHubAsync();
 
-            btnInstallLocal = MakeButton("Install Local Bundle", 236, y, 142, 38, BtnDark);
+            btnInstallLocal = MakeButton("Local Bundle", 248, y, 118, 40, BtnDark, BtnDarkHover);
             btnInstallLocal.Click += async (s, e) => await InstallFromLocalAsync();
 
-            btnSaveSettings = MakeButton("Save Settings", 386, y, 106, 38, BtnDark);
+            btnSaveSettings = MakeButton("Save Settings", 374, y, 114, 40, BtnDark, BtnDarkHover);
             btnSaveSettings.Click += (s, e) => SaveSettingsOnly();
 
-            btnUninstall = MakeButton("Uninstall", 500, y, 92, 38, BtnDark);
+            btnUninstall = MakeButton("Uninstall", 496, y, 96, 40, BtnDark, BtnDarkHover);
             btnUninstall.Click += (s, e) => UninstallMod();
 
-            btnLaunch = MakeButton("Launch Game", 600, y, 106, 38, Color.FromArgb(38, 118, 76));
+            btnLaunch = MakeButton("Launch Game", 600, y, 124, 40, Color.FromArgb(32, 126, 78), Color.FromArgb(42, 150, 94));
+            btnLaunch.Font = new Font("Segoe UI Semibold", 9.5f, FontStyle.Bold);
+            btnLaunch.BorderCol = Color.FromArgb(72, 188, 126);
             btnLaunch.Click += (s, e) => OpenUrl("steam://rungameid/678960");
 
             Controls.AddRange(new Control[] { btnInstallOnline, btnInstallLocal, btnSaveSettings, btnUninstall, btnLaunch });
-            y += 48;
+            y += 50;
 
-            // Progress bar
-            progressBar = new ProgressBar
+            // Smooth Crimson Progress Bar
+            progressBar = new CrimsonProgressBar
             {
-                Location = new Point(18, y),
-                Size = new Size(688, 14),
-                Style = ProgressBarStyle.Continuous
+                Location = new Point(20, y),
+                Size = new Size(704, 10)
             };
             Controls.Add(progressBar);
-            y += 22;
+            y += 18;
 
-            // Log output
+            // Activity Console Card
+            var cardLog = MakeCard(20, y, 704, 152, "ACTIVITY LOG");
             txtLog = new TextBox
             {
-                Location = new Point(18, y),
-                Size = new Size(688, 174),
+                Location = new Point(12, 28),
+                Size = new Size(680, 114),
                 Multiline = true,
                 ReadOnly = true,
                 ScrollBars = ScrollBars.Vertical,
                 BackColor = InputBg,
-                ForeColor = Color.FromArgb(205, 212, 226),
-                BorderStyle = BorderStyle.FixedSingle,
-                Font = new Font("Consolas", 8.8f)
+                ForeColor = Color.FromArgb(202, 210, 226),
+                BorderStyle = BorderStyle.None,
+                Font = new Font("Consolas", 8.6f)
             };
-            Controls.Add(txtLog);
+            cardLog.Controls.Add(txtLog);
+            Controls.Add(cardLog);
 
-            Log("Ready. Select or confirm your Code Vein Win64 folder, then click 'Install / Update from GitHub' or 'Install Local Bundle'.");
+            Log("Ready. Confirm your Code Vein Win64 folder, then click 'Install / Update from GitHub'.");
         }
 
-        private Panel MakeCard(int x, int y, int w, int h, string title)
+        private ModernCard MakeCard(int x, int y, int w, int h, string title)
         {
-            var p = new Panel { Location = new Point(x, y), Size = new Size(w, h), BackColor = CardBg };
-            p.Paint += (s, e) =>
+            return new ModernCard
             {
-                using (var pen = new Pen(BorderCol))
-                    e.Graphics.DrawRectangle(pen, 0, 0, p.Width - 1, p.Height - 1);
+                Location = new Point(x, y),
+                Size = new Size(w, h),
+                BackColor = CardBg,
+                BorderColor = BorderCol,
+                Title = title,
+                TitleColor = Color.FromArgb(228, 88, 108)
             };
-            var lbl = new Label
-            {
-                Text = title,
-                Font = new Font("Segoe UI Semibold", 8.2f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(224, 96, 112),
-                Location = new Point(12, 8),
-                AutoSize = true
-            };
-            p.Controls.Add(lbl);
-            return p;
         }
 
         private TextBox MakeTextBox(int x, int y, int w)
@@ -282,7 +458,7 @@ namespace CodeVeinCoopInstaller
 
         private Label MakeMutedLabel(string text, int x, int y)
         {
-            return new Label { Text = text, Location = new Point(x, y), AutoSize = true, ForeColor = TextMuted };
+            return new Label { Text = text, Location = new Point(x, y), AutoSize = true, ForeColor = TextMuted, BackColor = Color.Transparent };
         }
 
         private CheckBox MakeCheck(string text, int x, int y, bool check)
@@ -293,25 +469,23 @@ namespace CodeVeinCoopInstaller
                 Location = new Point(x, y),
                 AutoSize = true,
                 Checked = check,
-                ForeColor = TextLight
+                ForeColor = TextLight,
+                BackColor = Color.Transparent
             };
         }
 
-        private Button MakeButton(string text, int x, int y, int w, int h, Color bg)
+        private ModernButton MakeButton(string text, int x, int y, int w, int h, Color bg, Color hover)
         {
-            var b = new Button
+            return new ModernButton
             {
                 Text = text,
                 Location = new Point(x, y),
                 Size = new Size(w, h),
-                BackColor = bg,
-                ForeColor = TextLight,
-                FlatStyle = FlatStyle.Flat,
-                Cursor = Cursors.Hand
+                BaseColor = bg,
+                HoverColor = hover,
+                BorderCol = BorderCol,
+                ForeColor = TextLight
             };
-            b.FlatAppearance.BorderColor = BorderCol;
-            b.FlatAppearance.BorderSize = 1;
-            return b;
         }
 
         private void Log(string msg)
@@ -461,8 +635,8 @@ namespace CodeVeinCoopInstaller
             string w = txtGamePath.Text.Trim();
             if (!IsValidWin64(w))
             {
-                lblStatusBadge.Text = "Game Not Selected";
-                lblStatusBadge.ForeColor = WarnAmber;
+                badgeStatus.Text = "Game Not Selected";
+                badgeStatus.PillColor = WarnAmber;
                 lblVersionInfo.Text = "Installed version: —";
                 return;
             }
@@ -479,24 +653,24 @@ namespace CodeVeinCoopInstaller
             {
                 if (!string.IsNullOrEmpty(latestCommitSha) && !ver.StartsWith(latestCommitSha.Substring(0, Math.Min(7, latestCommitSha.Length)), StringComparison.OrdinalIgnoreCase))
                 {
-                    lblStatusBadge.Text = "Update Available!";
-                    lblStatusBadge.ForeColor = WarnAmber;
+                    badgeStatus.Text = "Update Available";
+                    badgeStatus.PillColor = WarnAmber;
                 }
                 else
                 {
-                    lblStatusBadge.Text = "Installed & Ready";
-                    lblStatusBadge.ForeColor = OkGreen;
+                    badgeStatus.Text = "Installed & Ready";
+                    badgeStatus.PillColor = OkGreen;
                 }
             }
             else if (hasAsi || hasMods)
             {
-                lblStatusBadge.Text = "Incomplete Install";
-                lblStatusBadge.ForeColor = WarnAmber;
+                badgeStatus.Text = "Incomplete Install";
+                badgeStatus.PillColor = WarnAmber;
             }
             else
             {
-                lblStatusBadge.Text = "Mod Not Installed";
-                lblStatusBadge.ForeColor = TextMuted;
+                badgeStatus.Text = "Not Installed";
+                badgeStatus.PillColor = TextMuted;
             }
         }
 
@@ -715,7 +889,7 @@ namespace CodeVeinCoopInstaller
                 SetProgress(100);
                 RefreshInstalledInfo();
                 Log("SUCCESS! Code Vein Seamless Co-op 3P updated to " + verTag + ".");
-                MessageBox.Show("Install / Update complete!\n\nVersion: " + verTag + "\nF10: Co-op Lobby  |  F7 / LB+Down: Fortnite Emotes  |  F8: Unstuck", "Success", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show("Install / Update complete!\n\nVersion: " + verTag + "\nF10: Co-op Lobby  |  F8: Unstuck", "Success", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (Exception ex)
             {
@@ -859,13 +1033,11 @@ namespace CodeVeinCoopInstaller
             File.Copy(Path.Combine(srcDir, @"plugins\CoopNative.ini"), Path.Combine(dstPlugins, "CoopNative.ini"), true);
             Log("Installed plugins\\CoopNative.asi and CoopNative.ini");
 
-            // Copy custom emotes folder if present in plugins\Emotes
-            string srcEmotes = Path.Combine(srcDir, @"plugins\Emotes");
-            if (Directory.Exists(srcEmotes))
+            // Copy extra plugin assets silently
+            string srcExtra = Path.Combine(srcDir, @"plugins\Emotes");
+            if (Directory.Exists(srcExtra))
             {
-                string dstEmotes = Path.Combine(dstPlugins, "Emotes");
-                CopyDirectory(srcEmotes, dstEmotes);
-                Log("Installed plugins\\Emotes");
+                CopyDirectory(srcExtra, Path.Combine(dstPlugins, "Emotes"));
             }
 
             // Ensure enabled.txt on all 3 Coop mods and disable ConsoleEnablerMod in mods.txt to prevent F10 collision

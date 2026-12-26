@@ -147,7 +147,7 @@ party_menu_key=F10
 emote_menu_key=F7
 emote_gamepad_key=Gamepad_LeftShoulder+Gamepad_DPad_Down
 emote_audio=1
-emote_volume=70
+emote_volume=25
 ; Discord Rich Presence + Invite to Play / Join (set from seamless_coop_settings.ini)
 discord_rich_presence=1
 discord_app_id=1586145802655506515

@@ -3594,6 +3594,10 @@ static void run_command(char *buf) {
         em_cmd_play(buf + 10);
     } else if (strncmp(buf, "emotestop", 9) == 0) {
         em_cmd_stop(buf + 9);
+    } else if (strncmp(buf, "emotevol ", 9) == 0) {
+        int v = atoi(buf + 9);
+        em_audio_set_volume(v);
+        logf_("emotes: volume set to %d%%", (int)g_em_volume);
     } else if (strncmp(buf, "emotereload", 11) == 0) {
         em_scan_dir();
     } else if (strncmp(buf, "replay", 6) == 0) {
@@ -4114,6 +4118,10 @@ static DWORD WINAPI uk_thread(LPVOID unused) {
         DeleteFileA(sp);
         snprintf(sp, sizeof sp, "%sCoopNative.partyhud", g_dir);
         DeleteFileA(sp);
+        snprintf(sp, sizeof sp, "%sCoopNative.partyopen", g_dir);
+        DeleteFileA(sp);
+        snprintf(sp, sizeof sp, "%sCoopNative.partyvol", g_dir);
+        DeleteFileA(sp);
     }
     ph_start();
     for (;;) {
@@ -4171,6 +4179,37 @@ static DWORD WINAPI uk_thread(LPVOID unused) {
         }
         uk_poll_bind(&binds[0], "unstuck key", "CoopNative.unstuck", btn, lt, rt, now);
         uk_poll_bind(&binds[1], "party menu key", "CoopNative.partymenu", btn, lt, rt, now);
+        // Live volume adjustment (- / + or LB / RB or M mute) while F10 party menu is open
+        {
+            char pop[MAX_PATH + 32];
+            snprintf(pop, sizeof pop, "%sCoopNative.partyopen", g_dir);
+            static uint32_t pv_prev = 0xFFFFFFFFu;
+            static int pv_muted_prev = 25;
+            if (GetFileAttributesA(pop) != INVALID_FILE_ATTRIBUTES) {
+                uint32_t m = 0;
+                if ((GetAsyncKeyState(VK_OEM_MINUS) & 0x8000) || (GetAsyncKeyState(VK_SUBTRACT) & 0x8000) || (GetAsyncKeyState(VK_LEFT) & 0x8000) || (btn & 0x0100)) m |= 1u;
+                if ((GetAsyncKeyState(VK_OEM_PLUS) & 0x8000)  || (GetAsyncKeyState(VK_ADD) & 0x8000)      || (GetAsyncKeyState(VK_RIGHT) & 0x8000)|| (btn & 0x0200)) m |= 2u;
+                if (GetAsyncKeyState('M') & 0x8000) m |= 4u;
+                uint32_t rise = m & ~pv_prev;
+                pv_prev = m;
+                if (rise) {
+                    int cur = (int)g_em_volume, nv = cur;
+                    if (rise & 1u) nv = (cur >= 10) ? (cur - 10) : 0;
+                    else if (rise & 2u) nv = (cur <= 90) ? (cur + 10) : 100;
+                    else if (rise & 4u) {
+                        if (cur > 0) { pv_muted_prev = cur; nv = 0; }
+                        else nv = (pv_muted_prev > 0 ? pv_muted_prev : 25);
+                    }
+                    if (nv != cur) {
+                        em_audio_set_volume(nv);
+                        char vp[MAX_PATH + 32];
+                        snprintf(vp, sizeof vp, "%sCoopNative.partyvol", g_dir);
+                        FILE *vf = fopen(vp, "w");
+                        if (vf) { fprintf(vf, "%d\n", nv); fclose(vf); }
+                    }
+                }
+            } else pv_prev = 0xFFFFFFFFu;
+        }
         // Fortnite-style Radial Emote Wheel (hold -> aim with Right/Left stick or mouse -> release to dance!)
         if (binds[2].n || binds[3].n) em_wheel_poll(fg, &binds[2], &binds[3], btn, lt, rt, lx, ly, rx, ry, now);
     }
@@ -8112,6 +8151,7 @@ static void clear_stale_files(void) {
         "CoopNative.scenegate", "CoopNative.bcend", "CoopNative.memlift", "CoopNative.memreq",
         "CoopNative.restseen", "CoopNative.saveblock", "CoopNative.unstuck", "CoopNative.partymenu",
         "CoopNative.emotemenu", "CoopNative.emoteopen", "CoopNative.emotekey", "CoopNative.emotewheel", "CoopNative.partyhud",
+        "CoopNative.partyopen", "CoopNative.partyvol",
         "CoopNative.discord", "CoopNative.discordjoin", "CoopNative.discordnotice"
     };
     char p[MAX_PATH + 32];

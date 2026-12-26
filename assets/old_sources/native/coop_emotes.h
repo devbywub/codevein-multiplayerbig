@@ -203,7 +203,7 @@ static em_active_t g_em_active[EM_MAX_ACTIVE];
 static volatile LONG g_em_active_n = 0;
 static volatile LONG g_em_hooked = 0;
 static volatile LONG g_em_audio_on = 1;
-static volatile LONG g_em_volume = 70; // 0..100
+static volatile LONG g_em_volume = 25; // 0..100 (default 25% so music balances cleanly with game SFX)
 
 // Bone-map cache keyed by USkeletalMeshComponent* (populated by Lua "emotebones <meshHex> i0,i1,...")
 #define EM_BMAP_CACHE 16
@@ -273,6 +273,19 @@ static void em_audio_stop(void) {
         g_em_audio_cur[0] = 0;
     }
     LeaveCriticalSection(&g_em_audio_cs);
+}
+static void em_audio_set_volume(int vol) {
+    if (vol < 0) vol = 0; if (vol > 100) vol = 100;
+    InterlockedExchange(&g_em_volume, (LONG)vol);
+    if (g_em_mci && g_em_audio_cs_init) {
+        EnterCriticalSection(&g_em_audio_cs);
+        if (g_em_audio_playing) {
+            char cmd[96];
+            snprintf(cmd, sizeof cmd, "setaudio cv_emote_bgm volume to %d", vol * 10);
+            g_em_mci(cmd, NULL, 0, NULL);
+        }
+        LeaveCriticalSection(&g_em_audio_cs);
+    }
 }
 static void em_audio_play(const char *filepath, int loop) {
     if (!g_em_audio_on || !filepath || !filepath[0]) return;
