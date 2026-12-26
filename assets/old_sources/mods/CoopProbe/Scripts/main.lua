@@ -1179,6 +1179,8 @@ pcall(function()
             pcall(itemGateReceive, text:sub(14))
         elseif text and text:find("^CoopPartyHP:") then
             pcall(MP.partyHpReceive, text:sub(13))
+        elseif text and text:find("^CoopEmote:") then
+            pcall(MP.emoteReceive, text:sub(11))
         elseif text and text:find("^CoopMemGo:") then
             pcall(memPlayLocal, text:sub(11), "the host")
         elseif text and text:find("^CoopMemory:") then
@@ -10782,6 +10784,9 @@ function fsHostIn()
             elseif kind == 34 then
                 local oku, eu = pcall(unstuckHost, true, sender)
                 if not oku then log("unstuck ERROR " .. tostring(eu):sub(1, 160)) end
+            elseif kind == 36 then
+                local oke, ee = pcall(MP.emoteHostIn, data, sender)
+                if not oke then log("emote relay ERROR " .. tostring(ee):sub(1, 160)) end
             elseif kind == 31 then
                 MP.grReady[sk] = os.clock()
                 grReadyAt = MP.grReady[sk]
@@ -12509,6 +12514,7 @@ function MP.partyMenuClose(why)
 end
 
 function MP.partyMenuOpen()
+    if MP.emoteDialog then MP.emoteMenuClose("party menu opened") end
     local text, compact, canSummon = MP.partyMenuBuildText()
     if voteDialog then
         log("party menu: vote dialog active -> showing HUD summary instead")
@@ -12613,6 +12619,489 @@ function MP.partyMenuTick(world)
     if (active or inVp) and not d.seenOpen then d.seenOpen = true end
     if not alive or (d.seenOpen and not active and not inVp) then
         MP.partyDialog = nil
+    end
+end
+
+-- ---- Custom Emotes (F9 menu, Fortnite .psa / .cvemote native skeletal engine + 3-player co-op sync) ----
+-- Kept 100% on the global MP table so zero top-level Lua locals are added.
+MP.EMOTE_BONES = {
+    "Hips", "Spine", "Spine1", "Spine2", "Spine3", "Neck", "Neck1", "Head",
+    "LeftShoulder", "LeftArm", "LeftForeArm", "LeftHand",
+    "RightShoulder", "RightArm", "RightForeArm", "RightHand",
+    "LeftUpLeg", "LeftLeg", "LeftFoot", "LeftToeBase",
+    "RightUpLeg", "RightLeg", "RightFoot", "RightToeBase",
+    "LeftHandThumb1", "LeftHandThumb2", "LeftHandThumb3",
+    "LeftHandIndex1", "LeftHandIndex2", "LeftHandIndex3",
+    "LeftHandMiddle1", "LeftHandMiddle2", "LeftHandMiddle3",
+    "LeftHandRing1", "LeftHandRing2", "LeftHandRing3",
+    "LeftHandPinky1", "LeftHandPinky2", "LeftHandPinky3",
+    "RightHandThumb1", "RightHandThumb2", "RightHandThumb3",
+    "RightHandIndex1", "RightHandIndex2", "RightHandIndex3",
+    "RightHandMiddle1", "RightHandMiddle2", "RightHandMiddle3",
+    "RightHandRing1", "RightHandRing2", "RightHandRing3",
+    "RightHandPinky1", "RightHandPinky2", "RightHandPinky3",
+}
+MP.emoteList = {}
+MP.emoteById = {}
+MP.emoteByHash = {}
+MP.emoteBoneSent = {}
+MP.emoteDialog = nil
+MP.emoteLocal = nil
+MP.emoteRemote = {}
+MP.emotePage = 1
+MP.emoteSel = 1
+MP.emoteFileAt = -1000
+MP.emotePressAt = -1000
+MP.emoteKeyAt = -1000
+MP.emoteMoveAt = -1000
+MP.emoteListAt = -1000
+
+function MP.emoteNativeCmd(line)
+    local f = io.open(WIN64 .. "\\plugins\\CoopNative.cmd", "a")
+    if f then f:write(line .. "\n"); f:close(); return true end
+    return false
+end
+
+function MP.emoteReloadList(force)
+    local now = os.clock()
+    if not force and #MP.emoteList > 0 and now - MP.emoteListAt < 5.0 then return end
+    MP.emoteListAt = now
+    local p = WIN64 .. "\\plugins\\CoopNative.emotelist"
+    local f = io.open(p, "r")
+    if not f then return end
+    local list, byId, byHash = {}, {}, {}
+    for line in f:lines() do
+        local id, disp, h, lp, aud, src = line:match("^([^|]+)|([^|]+)|(%d+)|(%d)|(%d)|([^\r\n]+)$")
+        if id and disp and h then
+            local e = {
+                id = id,
+                display = disp,
+                hash = tonumber(h) or 1,
+                loop = (lp == "1"),
+                hasAudio = (aud == "1"),
+                source = src or "cvemote",
+            }
+            list[#list + 1] = e
+            byId[id:lower()] = e
+            byHash[e.hash] = e
+        end
+    end
+    f:close()
+    MP.emoteList = list
+    MP.emoteById = byId
+    MP.emoteByHash = byHash
+end
+
+function MP.emoteEnsureBones(pawn)
+    if not valid(pawn) then return nil end
+    local mesh = try(function() return pawn.Mesh end)
+    if not valid(mesh) then return nil end
+    local ma = try(function() return mesh:GetAddress() end)
+    if not ma or ma == 0 then return nil end
+    if MP.emoteBoneSent[ma] then return ma end
+    local idxs, okCount = {}, 0
+    for i, bn in ipairs(MP.EMOTE_BONES) do
+        local bi = try(function() return mesh:GetBoneIndex(FName(bn)) end)
+        if type(bi) == "number" and bi >= 0 then
+            idxs[i] = tostring(bi)
+            okCount = okCount + 1
+        else
+            idxs[i] = "-1"
+        end
+    end
+    if okCount >= 10 then
+        MP.emoteNativeCmd(string.format("emotebones %X %s", ma, table.concat(idxs, ",")))
+        MP.emoteBoneSent[ma] = true
+        log(string.format("emotes: mapped %d/%d bones for mesh 0x%X", okCount, #MP.EMOTE_BONES, ma))
+    else
+        log(string.format("emotes: WARNING only mapped %d bones for mesh 0x%X", okCount, ma))
+    end
+    return ma
+end
+
+function MP.emoteFindPawnByName(playerName)
+    if type(playerName) ~= "string" or playerName == "" then return nil end
+    for _, p in ipairs(FindAllOf("BP_Player_C") or {}) do
+        if valid(p) then
+            local ps = try(function() return p.PlayerState end)
+            local pn = valid(ps) and try(function() return ps.PlayerName:ToString() end) or nil
+            if pn == playerName then return p end
+        end
+    end
+    return nil
+end
+
+function MP.emoteMyName()
+    local pc = localPC()
+    local ps = valid(pc) and try(function() return pc.PlayerState end) or nil
+    local pn = valid(ps) and try(function() return ps.PlayerName:ToString() end) or nil
+    return (type(pn) == "string" and pn ~= "") and pn or nil
+end
+
+function MP.emoteStartLocal(emoteId)
+    MP.emoteReloadList(false)
+    local e = MP.emoteById[tostring(emoteId or ""):lower()]
+    if not e then hudNotice("Emote not found", 2); return end
+    if unstuckSeqPlaying() then hudNotice("Cannot emote during a cutscene", 2); return end
+    local pc = localPC()
+    local me = valid(pc) and try(function() return pc.Pawn end) or nil
+    if not valid(me) or not name(me):find("BP_Player_C", 1, true) then
+        hudNotice("Character not ready", 2); return
+    end
+    local helper = StaticFindObject("/Script/Extensions.Default__CharacterHelper")
+    if valid(helper) and (try(function() return helper:IsDying(me) end) == true or try(function() return helper:IsDeath(me) end) == true) then
+        hudNotice("Cannot emote while down", 2); return
+    end
+    local ma = MP.emoteEnsureBones(me)
+    if not ma then hudNotice("Could not bind character skeleton", 2); return end
+    MP.emoteNativeCmd(string.format("emoteplay %X 1 %s", ma, e.id))
+    local loc = try(function() return me:K2_GetActorLocation() end)
+    MP.emoteLocal = { id = e.id, display = e.display, mesh = ma, pawn = me, loc = loc, at = os.clock() }
+    log("emotes: local play '" .. e.display .. "' (" .. e.id .. ")")
+    pcall(hudNotice, "Emote: " .. e.display .. "  (Move to stop)", 2.5)
+
+    local gs, sm = appGS(), FindFirstOf("AppSessionManager")
+    local multi = valid(sm) and valid(gs) and try(function() return sm:IsOnlineMultiplay(gs) end) == true
+    if multi then
+        if grRoleNow() == 3 then
+            local mn = MP.emoteMyName() or "Host"
+            voteSendAll("CoopEmote:" .. mn .. "|" .. e.id)
+        else
+            fsToHost(36, e.hash)
+        end
+    end
+end
+
+function MP.emoteStopLocal(why)
+    local cur = MP.emoteLocal
+    if not cur then return end
+    MP.emoteLocal = nil
+    MP.emoteNativeCmd(string.format("emotestop %X", cur.mesh or 0))
+    log("emotes: local stop (" .. tostring(why or "manual") .. ")")
+
+    local gs, sm = appGS(), FindFirstOf("AppSessionManager")
+    local multi = valid(sm) and valid(gs) and try(function() return sm:IsOnlineMultiplay(gs) end) == true
+    if multi then
+        if grRoleNow() == 3 then
+            local mn = MP.emoteMyName() or "Host"
+            voteSendAll("CoopEmote:" .. mn .. "|STOP")
+        else
+            fsToHost(36, 0)
+        end
+    end
+end
+
+function MP.emotePlayRemote(playerName, emoteId, pawnOverride)
+    if not playerName or playerName == "" then return end
+    local prev = MP.emoteRemote[playerName]
+    if emoteId == "STOP" or emoteId == "" then
+        if prev and prev.mesh then MP.emoteNativeCmd(string.format("emotestop %X", prev.mesh)) end
+        MP.emoteRemote[playerName] = nil
+        return
+    end
+    MP.emoteReloadList(false)
+    local e = MP.emoteById[emoteId:lower()]
+    if not e then log("emotes: remote '" .. playerName .. "' played unknown emote '" .. tostring(emoteId) .. "'"); return end
+    local pawn = valid(pawnOverride) and pawnOverride or MP.emoteFindPawnByName(playerName)
+    if not valid(pawn) then return end
+    local ma = MP.emoteEnsureBones(pawn)
+    if not ma then return end
+    MP.emoteNativeCmd(string.format("emoteplay %X 0 %s", ma, e.id))
+    local loc = try(function() return pawn:K2_GetActorLocation() end)
+    MP.emoteRemote[playerName] = { id = e.id, mesh = ma, pawn = pawn, loc = loc, at = os.clock() }
+    log("emotes: remote '" .. playerName .. "' playing '" .. e.display .. "'")
+end
+
+function MP.emoteHostIn(data, sender)
+    if not sender then return end
+    local sname = sender.name
+    local pawn = valid(sender.pc) and try(function() return sender.pc.Pawn end) or nil
+    if (not sname or sname == "") and valid(pawn) then
+        local ps = try(function() return pawn.PlayerState end)
+        sname = valid(ps) and try(function() return ps.PlayerName:ToString() end) or nil
+    end
+    if not sname or sname == "" then return end
+    if data == 0 then
+        MP.emotePlayRemote(sname, "STOP", pawn)
+        voteSendAll("CoopEmote:" .. sname .. "|STOP")
+        return
+    end
+    MP.emoteReloadList(false)
+    local e = MP.emoteByHash[data]
+    if not e then log("emotes: host got unknown emote hash " .. tostring(data) .. " from " .. sname); return end
+    MP.emotePlayRemote(sname, e.id, pawn)
+    voteSendAll("CoopEmote:" .. sname .. "|" .. e.id)
+end
+
+function MP.emoteReceive(payload)
+    if type(payload) ~= "string" then return end
+    local pname, eid = payload:match("^([^|]+)|(.+)$")
+    if not pname or not eid then return end
+    local mn = MP.emoteMyName()
+    if mn and pname == mn then return end
+    MP.emotePlayRemote(pname, eid, nil)
+end
+
+function MP.emoteActiveTick(world)
+    local now = os.clock()
+    if now - MP.emoteMoveAt < 0.12 then return end
+    MP.emoteMoveAt = now
+    local helper = StaticFindObject("/Script/Extensions.Default__CharacterHelper")
+
+    local cur = MP.emoteLocal
+    if cur then
+        if not world or coopLoading or unstuckSeqPlaying() then
+            MP.emoteStopLocal("world/scene")
+        else
+            local pc = localPC()
+            local me = valid(pc) and try(function() return pc.Pawn end) or nil
+            local m = valid(me) and try(function() return me.Mesh end) or nil
+            local ma = valid(m) and try(function() return m:GetAddress() end) or nil
+            if not valid(me) or ma ~= cur.mesh then
+                MP.emoteStopLocal("pawn changed")
+            elseif valid(helper) and (try(function() return helper:IsDying(me) end) == true or try(function() return helper:IsDeath(me) end) == true) then
+                MP.emoteStopLocal("downed")
+            elseif now - cur.at >= 0.35 then
+                local vel = try(function() return me:GetVelocity() end)
+                local spd = vel and math.sqrt((vel.X or 0)^2 + (vel.Y or 0)^2 + (vel.Z or 0)^2) or 0
+                local loc = try(function() return me:K2_GetActorLocation() end)
+                local dist = (loc and cur.loc) and math.sqrt((loc.X - cur.loc.X)^2 + (loc.Y - cur.loc.Y)^2) or 0
+                if spd > 22 or dist > 16 then
+                    MP.emoteStopLocal("moved")
+                end
+            end
+        end
+    end
+
+    for pn, rem in pairs(MP.emoteRemote) do
+        if not world or coopLoading or not valid(rem.pawn) then
+            if rem.mesh then MP.emoteNativeCmd(string.format("emotestop %X", rem.mesh)) end
+            MP.emoteRemote[pn] = nil
+        elseif now - rem.at >= 0.6 then
+            local loc = try(function() return rem.pawn:K2_GetActorLocation() end)
+            local dist = (loc and rem.loc) and math.sqrt((loc.X - rem.loc.X)^2 + (loc.Y - rem.loc.Y)^2) or 0
+            local dead = valid(helper) and (try(function() return helper:IsDying(rem.pawn) end) == true or try(function() return helper:IsDeath(rem.pawn) end) == true)
+            if dist > 40 or dead then
+                MP.emoteNativeCmd(string.format("emotestop %X", rem.mesh))
+                MP.emoteRemote[pn] = nil
+            end
+        end
+    end
+end
+
+function MP.emoteMenuBuildText()
+    MP.emoteReloadList(false)
+    local list = MP.emoteList
+    local perPage = 8
+    local totalPages = math.max(1, math.ceil(#list / perPage))
+    if MP.emotePage < 1 then MP.emotePage = 1 elseif MP.emotePage > totalPages then MP.emotePage = totalPages end
+    local startIdx = (MP.emotePage - 1) * perPage + 1
+    local endIdx = math.min(#list, startIdx + perPage - 1)
+    local pageCount = math.max(0, endIdx - startIdx + 1)
+    if MP.emoteSel < 1 then MP.emoteSel = 1 elseif pageCount > 0 and MP.emoteSel > pageCount then MP.emoteSel = pageCount end
+
+    local eKey = MP.partyKeyLabel("emote_menu_key", "F9")
+    local lines = {}
+    lines[#lines + 1] = string.format("Custom Emotes  (Page %d/%d)%s", MP.emotePage, totalPages,
+        MP.emoteLocal and ("  -  Playing: " .. MP.emoteLocal.display) or "")
+    lines[#lines + 1] = ""
+    if #list == 0 then
+        lines[#lines + 1] = "No emotes found in plugins\\Emotes\\"
+        lines[#lines + 1] = "Drop Fortnite .psa or .cvemote files there!"
+    else
+        for slot = 1, pageCount do
+            local e = list[startIdx + slot - 1]
+            local mark = (slot == MP.emoteSel) and "> " or "  "
+            local tag = e.hasAudio and "  [♪]" or (e.source == "psa" and "  [PSA]" or "")
+            lines[#lines + 1] = string.format("%s[%d] %s%s", mark, slot, e.display, tag)
+        end
+    end
+    lines[#lines + 1] = ""
+    local nav = totalPages > 1 and "  |  Left/Right: Page" or ""
+    lines[#lines + 1] = "1-8: Play   |   0: Stop" .. nav
+    lines[#lines + 1] = "Yes: Play Selected   |   No / " .. eKey .. ": Close"
+    return table.concat(lines, "\n"), pageCount, startIdx, totalPages
+end
+
+function MP.emoteMenuApplyText(w, text, hasItems)
+    pcall(function() w.HeaderText:SetText(FText(text)) end)
+    pcall(function() w.DetailText:SetText(FText("")) end)
+    for _, tbn in ipairs({ "HeaderText", "DetailText" }) do
+        pcall(function() w[tbn]:RefleshTextBlock() end)
+        pcall(function() w[tbn]:SetVisibility(4) end)
+    end
+    local yesLabel = hasItems and "Play Emote" or "OK"
+    for _, b in ipairs({ { "Yes", yesLabel }, { "No", "Close" } }) do
+        local btn = try(function() return w[b[1]] end)
+        if valid(btn) then
+            pcall(function() btn:SetCaptionText(FText(b[2])) end)
+            pcall(function() btn.TextBlock_0:SetText(FText(b[2])) end)
+        end
+    end
+end
+
+function MP.emoteMenuClose(why)
+    local d = MP.emoteDialog
+    os.remove(WIN64 .. "\\plugins\\CoopNative.emoteopen")
+    os.remove(WIN64 .. "\\plugins\\CoopNative.emotekey")
+    if not d then return end
+    MP.emoteDialog = nil
+    if d.w and valid(d.w) then
+        pcall(function() d.w:StartClosing(false, false) end)
+    end
+    if why then log("emote menu: closed (" .. tostring(why) .. ")") end
+end
+
+function MP.emoteMenuOpen()
+    if voteDialog then hudNotice("Close active vote before opening Emotes", 2); return end
+    if MP.partyDialog then MP.partyMenuClose("emote menu opened") end
+    MP.emoteReloadList(true)
+    local text, pageCount = MP.emoteMenuBuildText()
+    local before = {}
+    for _, cn in ipairs(VOTE_DIALOG_CLASSES) do
+        for _, w in ipairs(FindAllOf(cn) or {}) do
+            local wa = valid(w) and try(function() return w:GetAddress() end)
+            if wa then before[wa] = true end
+        end
+    end
+    os.remove(WIN64 .. "\\plugins\\CoopNative.dialogdecide")
+    os.remove(WIN64 .. "\\plugins\\CoopNative.emotekey")
+    local caller = FindFirstOf("BP_FieldIndicatorUIComponent_C")
+    local uih = StaticFindObject("/Script/Extensions.Default__UIHelper")
+    local ok, e = pcall(function() uih:OpenGeneralYesNoDialog(caller, FName("GeneralYesNoDialog"), 7, 0, FName("CoopEmoteMenu"), "") end)
+    if not ok then
+        log("emote menu: dialog open failed (" .. tostring(e):sub(1, 120) .. ")")
+        hudNotice("Could not open Emotes menu here", 2)
+        return
+    end
+    local fo = io.open(WIN64 .. "\\plugins\\CoopNative.emoteopen", "w")
+    if fo then fo:write("1\n"); fo:close() end
+    MP.emoteDialog = { at = os.clock(), text = text, hasItems = pageCount > 0, before = before }
+    log("emote menu: opened (" .. tostring(#MP.emoteList) .. " emotes)")
+end
+
+function MP.emoteMenuTick(world)
+    pcall(MP.emoteActiveTick, world)
+    local now = os.clock()
+    if now - MP.emoteFileAt >= 0.15 then
+        MP.emoteFileAt = now
+        local path = WIN64 .. "\\plugins\\CoopNative.emotemenu"
+        local f = io.open(path, "r")
+        if f then
+            f:close(); os.remove(path)
+            if now - MP.emotePressAt >= 0.30 then
+                MP.emotePressAt = now
+                if not world then
+                    log("emote menu: key pressed outside the game world -> ignored")
+                elseif MP.emoteDialog then
+                    MP.emoteMenuClose("hotkey toggle")
+                else
+                    MP.emoteMenuOpen()
+                end
+            end
+        end
+    end
+
+    local d = MP.emoteDialog
+    if not d then return end
+    if voteDialog then MP.emoteMenuClose("vote dialog active"); return end
+
+    -- Poll quick-pick keys (1..8, 0, U/D/L/R) written by CoopNative while F9 menu is open
+    if now - MP.emoteKeyAt >= 0.08 then
+        MP.emoteKeyAt = now
+        local kp = WIN64 .. "\\plugins\\CoopNative.emotekey"
+        local kf = io.open(kp, "r")
+        if kf then
+            local toks = {}
+            for l in kf:lines() do
+                local t = l:gsub("%s+", "")
+                if t ~= "" then toks[#toks + 1] = t end
+            end
+            kf:close(); os.remove(kp)
+            local _, pageCount, startIdx, totalPages = MP.emoteMenuBuildText()
+            local changed = false
+            for _, tok in ipairs(toks) do
+                if tok == "0" then
+                    MP.emoteMenuClose("key 0 stop")
+                    MP.emoteStopLocal("menu 0")
+                    return
+                elseif tok:match("^[1-8]$") then
+                    local slot = tonumber(tok)
+                    if slot and slot >= 1 and slot <= pageCount then
+                        local pick = MP.emoteList[startIdx + slot - 1]
+                        MP.emoteMenuClose("key " .. tok)
+                        if pick then MP.emoteStartLocal(pick.id) end
+                        return
+                    end
+                elseif tok == "U" and pageCount > 0 then
+                    MP.emoteSel = (MP.emoteSel > 1) and (MP.emoteSel - 1) or pageCount
+                    changed = true
+                elseif tok == "D" and pageCount > 0 then
+                    MP.emoteSel = (MP.emoteSel < pageCount) and (MP.emoteSel + 1) or 1
+                    changed = true
+                elseif tok == "L" and totalPages > 1 then
+                    MP.emotePage = (MP.emotePage > 1) and (MP.emotePage - 1) or totalPages
+                    MP.emoteSel = 1
+                    changed = true
+                elseif tok == "R" and totalPages > 1 then
+                    MP.emotePage = (MP.emotePage < totalPages) and (MP.emotePage + 1) or 1
+                    MP.emoteSel = 1
+                    changed = true
+                end
+            end
+            if changed then
+                local nt, pc = MP.emoteMenuBuildText()
+                d.text = nt; d.hasItems = pc > 0
+                if d.w and valid(d.w) then MP.emoteMenuApplyText(d.w, d.text, d.hasItems) end
+            end
+        end
+    end
+
+    if not d.w then
+        local pick
+        for _, cn in ipairs(VOTE_DIALOG_CLASSES) do
+            for _, w in ipairs(FindAllOf(cn) or {}) do
+                local wa = valid(w) and try(function() return w:GetAddress() end)
+                if wa and not d.before[wa] and not pick then pick = w end
+            end
+        end
+        if pick then
+            d.w = pick
+            d.wa = try(function() return pick:GetAddress() end)
+            MP.emoteMenuApplyText(pick, d.text, d.hasItems)
+            pcall(MP.partyMenuStyle, pick)
+        elseif now - d.at > 1.5 then
+            MP.emoteMenuClose("no widget appeared")
+        end
+        return
+    end
+
+    local w = d.w
+    local alive = valid(w)
+    if alive then
+        local cur = try(function() return w.HeaderText:GetText():ToString() end)
+        if cur ~= d.text then MP.emoteMenuApplyText(w, d.text, d.hasItems) end
+    end
+
+    local opt = voteDecision(d)
+    if opt then
+        local playPick = nil
+        if opt == 1 and d.hasItems then
+            local _, pageCount, startIdx = MP.emoteMenuBuildText()
+            if MP.emoteSel >= 1 and MP.emoteSel <= pageCount then
+                playPick = MP.emoteList[startIdx + MP.emoteSel - 1]
+            end
+        end
+        MP.emoteMenuClose("button " .. tostring(opt))
+        if playPick then MP.emoteStartLocal(playPick.id) end
+        return
+    end
+
+    local active = alive and try(function() return w.bIsActive end) == true
+    local inVp = alive and try(function() return w:IsInViewport() end) == true
+    if (active or inVp) and not d.seenOpen then d.seenOpen = true end
+    if not alive or (d.seenOpen and not active and not inVp) then
+        MP.emoteMenuClose("dismissed")
     end
 end
 
@@ -14882,6 +15371,7 @@ local function probeCommands()
     if world then pcall(unstuckMoveTick) end
     pcall(MP.partyNotifyTick, world)
     pcall(MP.partyMenuTick, world)
+    pcall(MP.emoteMenuTick, world)
     pcall(MP.discordTick, world)
     if world then pcall(placeTick) end
     if world then pcall(mzTick) end

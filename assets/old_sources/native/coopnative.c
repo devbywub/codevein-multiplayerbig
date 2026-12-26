@@ -3272,6 +3272,8 @@ static void tp_tokens(int free_guest) {
 // Command queue (2026-10-30, after the Lies of P study): CoopNative.cmd used to hold ONE command, and two writers overwrote each
 // other (menuclass / restclass). Now Lua appends one command per line; the file is renamed before reading (a writer appending
 // at that moment starts a new file) and every line is run in order.
+#include "coop_emotes.h"
+
 static void run_command(char *buf);
 static void chestbtn_cmd(const char *args);
 static void fcbcguard_cmd(uintptr_t a);
@@ -3586,6 +3588,14 @@ static void run_command(char *buf) {
     } else if (sscanf(buf, "menuclass %llx", &a) == 1) {
         g_menu_class = (uintptr_t)a;
         logf_("vestige_menu: WDT_CheckpointMenu_C class = 0x%llX", a);
+    } else if (strncmp(buf, "emotebones ", 11) == 0) {
+        em_cmd_bones(buf + 11);
+    } else if (strncmp(buf, "emoteplay ", 10) == 0) {
+        em_cmd_play(buf + 10);
+    } else if (strncmp(buf, "emotestop", 9) == 0) {
+        em_cmd_stop(buf + 9);
+    } else if (strncmp(buf, "emotereload", 11) == 0) {
+        em_scan_dir();
     } else if (strncmp(buf, "replay", 6) == 0) {
         if (g_vetoed_kind) { InterlockedExchange(&g_replay_pending, 1); logf_("replay requested (sm 0x%p)", g_vetoed_sm); }
         else logf_("replay requested, but nothing was vetoed");
@@ -4079,10 +4089,11 @@ static void uk_poll_bind(uk_bind_t *b, const char *label, const char *fname, WOR
 }
 static DWORD WINAPI uk_thread(LPVOID unused) {
     (void)unused;
-    uk_bind_t binds[2];
+    uk_bind_t binds[3];
     memset(binds, 0, sizeof binds);
     strcpy(binds[0].cur, "-"); binds[0].was = 1;
     strcpy(binds[1].cur, "-"); binds[1].was = 1;
+    strcpy(binds[2].cur, "-"); binds[2].was = 1;
     int pads[4] = {0};
     ULONGLONG read_at = 0, scan_at = 0;
     pn_xget_fn xget = NULL;
@@ -4092,29 +4103,48 @@ static DWORD WINAPI uk_thread(LPVOID unused) {
         DeleteFileA(sp);
         snprintf(sp, sizeof sp, "%sCoopNative.partymenu", g_dir);
         DeleteFileA(sp);
+        snprintf(sp, sizeof sp, "%sCoopNative.emotemenu", g_dir);
+        DeleteFileA(sp);
+        snprintf(sp, sizeof sp, "%sCoopNative.emoteopen", g_dir);
+        DeleteFileA(sp);
+        snprintf(sp, sizeof sp, "%sCoopNative.emotekey", g_dir);
+        DeleteFileA(sp);
     }
     for (;;) {
-        int any_n = binds[0].n || binds[1].n;
+        int any_n = binds[0].n || binds[1].n || binds[2].n;
         Sleep(any_n ? 30 : 500);
         ULONGLONG now = GetTickCount64();
         if (now - read_at >= 3000) {
             read_at = now;
             static char ini[INI_BUF_SIZE];
-            char uval[96] = "", pval[96] = "F10";
+            char uval[96] = "", pval[96] = "F10", eval[96] = "F9", vval[32] = "";
             if (read_small_file("CoopNative.ini", ini, sizeof ini)) {
                 ini_find_val(ini, "unstuck_key", uval, sizeof uval);
                 if (!ini_find_val(ini, "party_menu_key", pval, sizeof pval)) strcpy(pval, "F10");
+                if (!ini_find_val(ini, "emote_menu_key", eval, sizeof eval)) strcpy(eval, "F9");
+                InterlockedExchange(&g_em_audio_on, ini_is_off(ini, "emote_audio") ? 0 : 1);
+                if (ini_find_val(ini, "emote_volume", vval, sizeof vval)) {
+                    long vv = strtol(vval, NULL, 10);
+                    if (vv >= 0 && vv <= 100) InterlockedExchange(&g_em_volume, (LONG)vv);
+                }
             }
             uk_parse_bind(&binds[0], "unstuck key", uval, &xget);
             uk_parse_bind(&binds[1], "party menu key", pval, &xget);
+            uk_parse_bind(&binds[2], "emote menu key", eval, &xget);
             scan_at = 0;
         }
-        if (!binds[0].n && !binds[1].n) continue;
+        if (!binds[0].n && !binds[1].n && !binds[2].n) continue;
         HWND fg = GetForegroundWindow(); DWORD pid = 0;
         if (fg) GetWindowThreadProcessId(fg, &pid);
-        if (pid != GetCurrentProcessId()) { binds[0].was = 1; binds[1].was = 1; continue; }
+        if (pid != GetCurrentProcessId()) { binds[0].was = 1; binds[1].was = 1; binds[2].was = 1; continue; }
         WORD btn = 0; BYTE lt = 0, rt = 0;
-        if ((binds[0].pad || binds[1].pad) && xget) {
+        if (!xget && binds[2].n) {
+            HMODULE x = LoadLibraryA("xinput1_4.dll");
+            if (!x) x = LoadLibraryA("xinput1_3.dll");
+            if (!x) x = LoadLibraryA("xinput9_1_0.dll");
+            if (x) xget = (pn_xget_fn)GetProcAddress(x, "XInputGetState");
+        }
+        if ((binds[0].pad || binds[1].pad || binds[2].n) && xget) {
             // connected pads are looked up every 3 s (asking a missing pad is slow), as the piano does
             if (now - scan_at > 3000) { scan_at = now; for (int i = 0; i < 4; i++) { pn_xstate s; pads[i] = xget((DWORD)i, &s) == 0; } }
             for (int i = 0; i < 4; i++) if (pads[i]) {
@@ -4124,6 +4154,8 @@ static DWORD WINAPI uk_thread(LPVOID unused) {
         }
         uk_poll_bind(&binds[0], "unstuck key", "CoopNative.unstuck", btn, lt, rt, now);
         uk_poll_bind(&binds[1], "party menu key", "CoopNative.partymenu", btn, lt, rt, now);
+        uk_poll_bind(&binds[2], "emote menu key", "CoopNative.emotemenu", btn, lt, rt, now);
+        if (binds[2].n) em_poll_menu_keys(btn);
     }
     return 0;
 }
@@ -8062,6 +8094,7 @@ static void clear_stale_files(void) {
         "CoopNative.sceneblocked", "CoopNative.arrive", "CoopNative.arrgo", "CoopNative.flowhold",
         "CoopNative.scenegate", "CoopNative.bcend", "CoopNative.memlift", "CoopNative.memreq",
         "CoopNative.restseen", "CoopNative.saveblock", "CoopNative.unstuck", "CoopNative.partymenu",
+        "CoopNative.emotemenu", "CoopNative.emoteopen", "CoopNative.emotekey",
         "CoopNative.discord", "CoopNative.discordjoin", "CoopNative.discordnotice"
     };
     char p[MAX_PATH + 32];
@@ -8180,14 +8213,16 @@ static DWORD WINAPI worker(LPVOID unused) {
                 install("LIBDeferredTeleportManager:BeginDeferredTeleport", ADDR_EXEC_BEGIN_DEFERRED_TP,
                         "\xE9\x5B\x2D\x64\x07\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC", (void *)detour_begin_dtp, (void **)&g_orig_begin_dtp);
         }
-        // Install DecideSimpleOption whenever ANY vote feature OR the F10 party lobby menu is enabled
+        // Install DecideSimpleOption whenever ANY vote feature OR the F10 party menu OR F9 emote menu is enabled
         {
-            int party_menu_on = 1;
-            char pmv[32] = "";
+            int party_menu_on = 1, emote_menu_on = 1;
+            char pmv[32] = "", emv[32] = "";
             if (have_wini && ini_find_val(wini, "party_menu_key", pmv, sizeof pmv) && _stricmp(pmv, "off") == 0) party_menu_on = 0;
-            if (party_menu_on || (have_wini && (ini_is_on(wini, "teleport_vote") || ini_is_on(wini, "memory_vote") || ini_is_on(wini, "partner_vote") || ini_is_on(wini, "vestige_vote_confirm"))))
+            if (have_wini && ini_find_val(wini, "emote_menu_key", emv, sizeof emv) && _stricmp(emv, "off") == 0) emote_menu_on = 0;
+            if (party_menu_on || emote_menu_on || (have_wini && (ini_is_on(wini, "teleport_vote") || ini_is_on(wini, "memory_vote") || ini_is_on(wini, "partner_vote") || ini_is_on(wini, "vestige_vote_confirm"))))
                 install("DialogBase:DecideSimpleOption", ADDR_EXEC_DECIDE_SIMPLE,
                         "\xE9\x7B\x77\x68\x07\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC", (void *)detour_decide_simple, (void **)&g_orig_decide_simple);
+            if (emote_menu_on) em_install();
         }
         if (have_wini && ini_is_on(wini, "boot_trace")) trace_install();
         if (have_wini && ini_is_on(wini, "guest_vestige")) { g_guest_vestige = 1; logf_("vestige: guests may restore vestiges (guest_vestige; their memory is not shared yet)"); }
@@ -8953,6 +8988,19 @@ static void settings_apply(void) {
         } else if (!_stricmp(key, "party_menu_key")) {
             if (!*val || strlen(val) > 90 || strchr(val, '=')) { logf_("settings: party_menu_key = '%s' is not a key name -> left as it is", val); continue; }
             changed += st_set(ini, "CoopNative.ini", "party_menu_key", val, key);
+        } else if (!_stricmp(key, "emote_menu_key")) {
+            if (!*val || strlen(val) > 90 || strchr(val, '=')) { logf_("settings: emote_menu_key = '%s' is not a key name -> left as it is", val); continue; }
+            changed += st_set(ini, "CoopNative.ini", "emote_menu_key", val, key);
+        } else if (!_stricmp(key, "emote_audio")) {
+            ST_NEED_ONOFF();
+            changed += st_set(ini, "CoopNative.ini", "emote_audio", b ? "1" : "0", key);
+        } else if (!_stricmp(key, "emote_volume")) {
+            char *end; long ev = strtol(val, &end, 10);
+            if (end == val || *st_trim(end) || ev < 0 || ev > 100) {
+                logf_("settings: emote_volume = '%s' is not 0..100 -> left as it is", val); continue;
+            }
+            char evs[8]; snprintf(evs, sizeof evs, "%ld", ev);
+            changed += st_set(ini, "CoopNative.ini", "emote_volume", evs, key);
         } else if (!_stricmp(key, "discord_rich_presence")) {
             ST_NEED_ONOFF();
             changed += st_set(ini, "CoopNative.ini", "discord_rich_presence", b ? "1" : "0", key);

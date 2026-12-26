@@ -1,0 +1,65 @@
+========================================================================
+  COMO AÑADIR CUALQUIER EMOTE REAL DE FORTNITE A CODE VEIN (MENU F9)
+========================================================================
+
+El mod YA incluye 8 emotes estilo Fortnite listos para usar nada mas
+pulsar F9 (Default Dance, Floss, Take The L, Orange Justice, Griddy,
+Infinite Dab, T-Pose y Hype).
+
+Ademas, CoopNative.asi soporta CARGA DIRECTA DE ARCHIVOS .psa DE FORTNITE
+(sin necesidad de instalar Unreal Engine 4.18 ni compilar .pak!) + musica
+sincronizada en .mp3 / .wav.
+
+------------------------------------------------------------------------
+METODO 1 (EL MAS FACIL): DIRECTO DESDE FORTNITE CON FMODEL (.psa + .mp3)
+------------------------------------------------------------------------
+1. Abre FModel (https://fmodel.app/) apuntando a tu instalacion de Fortnite.
+2. Busca cualquier baile en:
+     FortniteGame/Content/Animation/Game/MainPlayer/Emotes/
+   (ejemplo: Emote_DanceMoves_CMM_M.uasset, Emote_Floss_CMM_M.uasset, etc.)
+   * Consejo: usa las versiones "_CMM_" (Male) o "_CMF_" (Female) de
+     cuerpo completo.
+3. Click derecho en la animacion -> "Save Animation (.psa)".
+4. (Opcional - Musica del baile):
+   Busca el audio del emote en FModel (SoundWave / Emote Music), exportalo
+   y guardalo como .mp3 o .wav con EL MISMO NOMBRE que el archivo .psa:
+     Ejemplo:
+       Emote_Griddy.psa
+       Emote_Griddy.mp3
+5. Copia el .psa (y el .mp3/.wav opcional) a:
+     <CodeVein>\CodeVein\Binaries\Win64\plugins\Emotes\
+6. Pasa esos mismos archivos a tus amigos para que TODOS vean el mismo
+   baile y escuchen la musica sincronizada en coop de 3!
+7. Inicia el juego (o abre F9): el emote aparecera AUTOMATICAMENTE en el
+   menu F9 y CoopNative.asi hara el retarget automatico del esqueleto de
+   Fortnite al de Code Vein en tiempo real.
+
+------------------------------------------------------------------------
+METODO 2: DESDE BLENDER / MIXAMO / FORTNITEPORTING (.fbx / .glb / .bvh)
+------------------------------------------------------------------------
+Si descargaste un baile en .fbx, .glb o .bvh (por ejemplo desde
+FortnitePorting, Mixamo o Sketchfab), puedes convertirlo en 1 segundo
+con Blender (sin abrir interfaz):
+
+  blender --background --python emote_tools\blender_to_cvemote.py -- MiBaile.fbx plugins\Emotes\MiBaile.cvemote 30
+
+Luego copia el archivo .cvemote (y un .mp3/.wav opcional con el mismo
+nombre) a Win64\plugins\Emotes\ en los 3 PCs.
+
+------------------------------------------------------------------------
+CONTROLES DEL MENU F9 EN JUEGO
+------------------------------------------------------------------------
+- F9              : Abrir / cerrar el menu de Emotes Custom
+- Teclas 1 a 8    : Reproducir el emote al instante (funciona NumPad!)
+- Tecla 0         : Detener el emote y la musica
+- Flechas Arriba/Abajo (o D-Pad)   : Mover el cursor >
+- Flechas Izq/Der (o D-Pad)        : Cambiar de pagina (si hay >8 emotes)
+- Boton Si / Enter / A             : Reproducir emote seleccionado
+- Moverte / esquivar / atacar      : Cancela el emote suavemente!
+
+------------------------------------------------------------------------
+AJUSTES EN seamless_coop_settings.ini ([Emotes])
+------------------------------------------------------------------------
+  emote_menu_key = F9    (cambia la tecla, o pon "off" para desactivar)
+  emote_audio = on       (musica .mp3/.wav al bailar)
+  emote_volume = 70      (volumen de 0 a 100)

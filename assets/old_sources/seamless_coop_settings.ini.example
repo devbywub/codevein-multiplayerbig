@@ -104,3 +104,14 @@ discord_app_id = 1586145802655506515
 
 ; Optional Rich Presence image asset key uploaded in your Discord app's Rich Presence -> Art Assets tab.
 discord_large_image = codevein
+
+[Emotes]
+; Custom Fortnite Emotes menu key (F9 by default, off to disable).
+; Drop any Fortnite .psa (from FModel) or .cvemote (+ optional .mp3/.wav audio) into plugins\Emotes\.
+emote_menu_key = F9
+
+; Play synced .mp3/.wav music when an emote has a matching audio file (on / off).
+emote_audio = on
+
+; Volume for custom emote music (0 to 100).
+emote_volume = 70
