@@ -9366,7 +9366,7 @@ function difficultyTick()
             f and "read" or "not found", diffCfg.eh, diffCfg.ed, diffCfg.bh, diffCfg.bd))
     end
     local c = diffCfg
-    if c.eh == 0 and c.ed == 0 and c.bh == 0 and c.bd == 0 then return end
+    if c.eh == 0 and c.ed == 0 and c.bh == 0 and c.bd == 0 and not next(diffRec) then return end
     local gs = appGS()
     if not valid(gs) or try(function() return gs.Role end) ~= 3 then return end
     local players = 0
@@ -12679,8 +12679,10 @@ function MP.partyMenuSyncData(world)
         end
     end
     local canSummon = (r.multi and r.isHost and (#MP.guests() > 0)) and 1 or 0
+    local canDiff = (not r.multi or r.isHost) and 1 or 0
+    local diffPreset = MP.getDiffPreset()
     local lines = {}
-    lines[1] = string.format("%d|%d|%d|%d|%d", r.multi and 1 or 0, r.isHost and 1 or 0, #r.players, r.maxP, canSummon)
+    lines[1] = string.format("%d|%d|%d|%d|%d|%d|%d", r.multi and 1 or 0, r.isHost and 1 or 0, #r.players, r.maxP, canSummon, diffPreset, canDiff)
     for i = 1, math.min(#r.players, 4) do
         local p = r.players[i]
         local safeN = p.name:gsub("[|\r\n]", " ")
@@ -12708,10 +12710,73 @@ function MP.partyMenuSyncData(world)
     end
 end
 
+MP.DIFF_PRESETS = {
+    [0] = { name = "Vanilla (1.0x)",   bh = 0,   bd = 0,  eh = 0,  ed = 0  },
+    [1] = { name = "Balanced 3P",      bh = 50,  bd = 10, eh = 35, ed = 10 },
+    [2] = { name = "Hard 3P",          bh = 75,  bd = 20, eh = 50, ed = 15 },
+    [3] = { name = "Nightmare 3P",     bh = 100, bd = 30, eh = 75, ed = 25 },
+}
+function MP.getDiffPreset()
+    if not diffCfg then
+        local f = io.open(WIN64 .. "\\seamless_coop_settings.ini", "r")
+        local t = f and ("\n" .. (f:read("*a") or "")) or "\n"
+        if f then f:close() end
+        diffCfg = { eh = settingsNumber(t, "enemy_health_per_player"), ed = settingsNumber(t, "enemy_damage_per_player"),
+                    bh = settingsNumber(t, "boss_health_per_player"), bd = settingsNumber(t, "boss_damage_per_player") }
+    end
+    local c = diffCfg
+    for idx = 0, 3 do
+        local p = MP.DIFF_PRESETS[idx]
+        if c.bh == p.bh and c.bd == p.bd and c.eh == p.eh and c.ed == p.ed then return idx end
+    end
+    return 4
+end
+function MP.applyDiffPreset(idx)
+    local p = MP.DIFF_PRESETS[idx]
+    if not p then return end
+    diffCfg = { eh = p.eh, ed = p.ed, bh = p.bh, bd = p.bd }
+    diffAt = -1000
+    -- Persist to seamless_coop_settings.ini
+    local path = WIN64 .. "\\seamless_coop_settings.ini"
+    local rf = io.open(path, "rb")
+    if rf then
+        local txt = rf:read("*a") or ""
+        rf:close()
+        local kv = {
+            enemy_health_per_player = p.eh,
+            enemy_damage_per_player = p.ed,
+            boss_health_per_player  = p.bh,
+            boss_damage_per_player  = p.bd,
+        }
+        local seen = {}
+        local out = {}
+        for line in (txt .. "\n"):gmatch("(.-)\r?\n") do
+            local k = line:match("^%s*([%w_]+)%s*=")
+            if k and kv[k:lower()] ~= nil then
+                local kl = k:lower()
+                out[#out + 1] = string.format("%s = %d", kl, kv[kl])
+                seen[kl] = true
+            else
+                out[#out + 1] = line
+            end
+        end
+        for kl, v in pairs(kv) do
+            if not seen[kl] then out[#out + 1] = string.format("%s = %d", kl, v) end
+        end
+        local wf = io.open(path, "wb")
+        if wf then wf:write(table.concat(out, "\r\n")); wf:close() end
+    end
+    MP.partyDataLast = nil
+    MP.partyDataAt = -1000
+    log(string.format("difficulty: F10 switched preset -> %s (boss +%d%%/+%d%%, mobs +%d%%/+%d%% per guest)", p.name, p.bh, p.bd, p.eh, p.ed))
+    hudNotice(string.format("Difficulty: %s (3P Boss HP %.1fx)", p.name, 1 + 2 * p.bh / 100), 3.5)
+    pcall(difficultyTick)
+end
+
 function MP.partyMenuTick(world)
     pcall(MP.partyMenuSyncData, world)
     local now = os.clock()
-    -- Poll actions from native interactive F10 overlay (cursor_on / cursor_off / summon / unstuck)
+    -- Poll actions from native interactive F10 overlay (cursor_on / cursor_off / summon / unstuck / diff)
     if now - (MP.partyActAt or -1000) >= 0.06 then
         MP.partyActAt = now
         local ap = WIN64 .. "\\plugins\\CoopNative.partyaction"
@@ -12731,6 +12796,9 @@ function MP.partyMenuTick(world)
                 if valid(pc) then pcall(function() pc:FlushPressedKeys() end) end
             elseif act == "summon" then
                 pcall(MP.summonAllGuests)
+            elseif act:sub(1, 5) == "diff " then
+                local di = tonumber(act:sub(6))
+                if di then pcall(MP.applyDiffPreset, di) end
             elseif act == "unstuck" then
                 if world then
                     local gs, sm = appGS(), FindFirstOf("AppSessionManager")
