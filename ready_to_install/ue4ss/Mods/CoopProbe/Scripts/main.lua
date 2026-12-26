@@ -3645,9 +3645,6 @@ function itemOwnTick()
                 end
             end
         end
-        if MP.hbNpcBtns then
-            for _, tr in ipairs(MP.hbNpcBtns) do addBtn(tr, 2500) end
-        end
     end
     table.sort(btnRows, function(a, b) return a.d2 < b.d2 end)
     local bparts, bseen = {}, {}
@@ -9708,8 +9705,7 @@ function visActors()
             local skipFast = false
             if n:find("Base01_", 1, true) then
                 local l = try(function() return q:K2_GetActorLocation() end)
-                local m = try(function() return q.Mesh end)
-                if (l and l.Z < 35000) or (valid(m) and try(function() return m.bHiddenInGame end) == true) then skipFast = true end
+                if l and l.Z < 35000 then skipFast = true end
             end
             if not skipFast then out[#out + 1] = {q, "V"} end
         end
@@ -9816,10 +9812,10 @@ function visMirrorGuest()
     if #applied > 0 then log("visibility mirror: " .. table.concat(applied, ", ")) end
 end
 
--- Home Base Host-Only NPC Sync & Deduplication:
--- Prevents guests from seeing 2 copies of every Home Base NPC (guest's own local layout/Role=3 NPC + host's replicated Role=1 NPC).
--- Shows ONLY the host's active Home Base NPCs on every guest and ensures guests can interact with all host NPCs (shop, upgrades, depths, talk).
-MP.hbDupHidden, MP.hbNpcBtns, MP.hbNpcWanted, MP.hbNpcLayouts = {}, {}, nil, nil
+-- Home Base Host-Only NPC Sync & Deduplication (crash-safe):
+-- Prevents guests from seeing 2 copies of every Home Base NPC (guest's own local Role=3 NPC + host's replicated Role=1 NPC).
+-- Never touches LevelStreaming flags, never calls recursive Mesh component visibility, and never hooks BP_ScenarioStarter vtables.
+MP.hbDupHidden, MP.hbNpcWanted, MP.hbNpcReadyAt = {}, nil, nil
 function MP.hbNpcCanon(n)
     if not n or not n:find("Base01_", 1, true) then return nil end
     if n:find("AttentionPoint", 1, true) or n:find("Bathtub", 1, true) then return nil end
@@ -9830,8 +9826,9 @@ function MP.hbNpcCanon(n)
 end
 function MP.hbNpcHostTick()
     local now = os.clock()
-    if now - (MP.hbNpcHostAt or -1000) < 1.2 then return end
+    if now - (MP.hbNpcHostAt or -1000) < 1.5 then return end
     MP.hbNpcHostAt = now
+    if tpfOnAt ~= nil or not streamSettled(now) or not worldSettledAfterTravel(now) then return end
     local gs = appGS()
     if not valid(gs) or try(function() return gs.Role end) ~= 3 then return end
     local guests = MP.guests()
@@ -9841,18 +9838,6 @@ function MP.hbNpcHostTick()
     local gk = table.concat(gks, ",")
     if gk ~= MP.hbNpcGuestKey then MP.hbNpcLastSent = nil; MP.hbNpcGuestKey = gk end
 
-    -- Collect active Base01_ScenarioLayout_* sublevels visible on the host
-    local layNames = {}
-    for _, l in ipairs(FindAllOf("LevelStreamingKismet") or {}) do
-        if valid(l) and try(function() return l:IsLevelVisible() end) == true then
-            local pkg = try(function() return l:GetWorldAssetPackageFName():ToString() end)
-            if type(pkg) == "string" and pkg:find("Base01_ScenarioLayout", 1, true) then
-                layNames[#layNames + 1] = pkg:match("([^/]+)$") or pkg
-            end
-        end
-    end
-    table.sort(layNames)
-
     -- Collect visible above-ground Home Base NPCs on the host (deduplicated by canonical character)
     local byCanon = {}
     for _, q in ipairs(FindAllOf("ScenarioCharacter") or {}) do
@@ -9861,10 +9846,8 @@ function MP.hbNpcHostTick()
             local cn = MP.hbNpcCanon(n)
             if cn then
                 local loc = try(function() return q:K2_GetActorLocation() end)
-                local m = try(function() return q.Mesh end)
                 local vis = loc and loc.Z > 35000 and try(function() return q.bHidden end) ~= true
                     and try(function() return q.bProgressVisibility end) ~= false
-                    and (not valid(m) or (try(function() return m.bHiddenInGame end) ~= true and try(function() return m.bVisible end) ~= false))
                 if vis and not byCanon[cn] then
                     byCanon[cn] = string.format("%s@%d,%d", n, math.floor(loc.X + 0.5), math.floor(loc.Y + 0.5))
                 end
@@ -9874,28 +9857,26 @@ function MP.hbNpcHostTick()
     local items = {}
     for _, v in pairs(byCanon) do items[#items + 1] = v end
     table.sort(items)
-    local payload = table.concat(layNames, ",") .. "|" .. table.concat(items, ";")
+    local payload = "|" .. table.concat(items, ";")
     if payload ~= MP.hbNpcLastSent then
         MP.hbNpcLastSent = payload
         local msg = "CoopHbNpc:" .. payload
         for _, c in ipairs(guests) do pcall(function() c:ClientMessage(msg, FName("None"), 0) end) end
-        log("hb npc sync (host): sent " .. #layNames .. " layout(s), " .. #items .. " NPC(s)")
+        log("hb npc sync (host): sent " .. #items .. " NPC(s)")
     end
 end
 function MP.hbNpcGuestTick()
     local gs = appGS()
     if valid(gs) and try(function() return gs.Role end) == 3 then
-        if next(MP.hbDupHidden) ~= nil or #MP.hbNpcBtns > 0 or MP.hbNpcWanted ~= nil then
-            MP.hbDupHidden, MP.hbNpcBtns, MP.hbNpcWanted, MP.hbNpcLayouts, MP.hbNpcIn = {}, {}, nil, nil, nil
+        if next(MP.hbDupHidden) ~= nil or MP.hbNpcWanted ~= nil or MP.hbNpcReadyAt ~= nil then
+            MP.hbDupHidden, MP.hbNpcWanted, MP.hbNpcIn, MP.hbNpcReadyAt = {}, nil, nil, nil
         end
         return
     end
     if MP.hbNpcIn then
         local raw = MP.hbNpcIn; MP.hbNpcIn = nil
-        local layStr, npcStr = raw:match("^([^|]*)|(.*)$")
-        if layStr and npcStr then
-            local lset = {}
-            for ln in layStr:gmatch("[^,]+") do if ln ~= "" then lset[ln] = true end end
+        local _, npcStr = raw:match("^([^|]*)|(.*)$")
+        if npcStr then
             local wmap = {}
             for entry in npcStr:gmatch("[^;]+") do
                 local nn, xs, ys = entry:match("^([^@]+)@([%-%d]+),([%-%d]+)$")
@@ -9904,41 +9885,25 @@ function MP.hbNpcGuestTick()
                     if cn then wmap[cn] = { name = nn, x = tonumber(xs) or 0, y = tonumber(ys) or 0 } end
                 end
             end
-            MP.hbNpcLayouts = next(lset) ~= nil and lset or nil
             MP.hbNpcWanted = wmap
-            log("hb npc sync (guest): received host layout & NPC list")
+            log("hb npc sync (guest): received host NPC list")
         end
     end
     local now = os.clock()
-    if now - (MP.hbNpcGuestAt or -1000) < 0.6 then return end
+    if now - (MP.hbNpcGuestAt or -1000) < 1.2 then return end
     MP.hbNpcGuestAt = now
-    if not hbInBase() then
-        if next(MP.hbDupHidden) ~= nil or #MP.hbNpcBtns > 0 then MP.hbDupHidden, MP.hbNpcBtns = {}, {} end
+    -- Strict join/travel safety: wait until world & streaming fully settle and guest has been in Home Base for 5s
+    if tpfOnAt ~= nil or not streamSettled(now) or not worldSettledAfterTravel(now) or not hbInBase() then
+        if not hbInBase() then
+            MP.hbNpcReadyAt = nil
+            if next(MP.hbDupHidden) ~= nil then MP.hbDupHidden = {} end
+        end
         return
     end
-    if tpfOnAt ~= nil or not streamSettled(now) then return end
+    if not MP.hbNpcReadyAt then MP.hbNpcReadyAt = now; return end
+    if now - MP.hbNpcReadyAt < 5.0 then return end
 
-    -- 1. Match Base01_ScenarioLayout_* sublevels to the host's active layouts
-    if MP.hbNpcLayouts then
-        for _, l in ipairs(FindAllOf("LevelStreamingKismet") or {}) do
-            if valid(l) then
-                local pkg = try(function() return l:GetWorldAssetPackageFName():ToString() end)
-                if type(pkg) == "string" and pkg:find("Base01_ScenarioLayout", 1, true) then
-                    local ln = pkg:match("([^/]+)$") or pkg
-                    local want = MP.hbNpcLayouts[ln] == true
-                    local vis = try(function() return l:IsLevelVisible() end) == true
-                    if want and not vis then
-                        pcall(function() l.bShouldBeLoaded = true; l.bShouldBeVisible = true end)
-                    elseif not want and vis then
-                        pcall(function() l.bShouldBeVisible = false end)
-                        log("hb npc sync (guest): hid non-host layout " .. ln)
-                    end
-                end
-            end
-        end
-    end
-
-    -- 2. Group all above-ground Base01 NPCs by canonical identity: keep ONLY the host's NPC per character, hide all duplicates
+    -- Group above-ground Base01 NPCs by canonical identity: keep ONLY the host's NPC per character, hide duplicates safely
     local groups = {}
     for _, q in ipairs(FindAllOf("ScenarioCharacter") or {}) do
         if valid(q) then
@@ -9970,40 +9935,24 @@ function MP.hbNpcGuestTick()
                 if sc < bestScore then bestScore = sc; keep = e end
             end
         elseif not MP.hbNpcWanted then
-            -- Before host list arrives, if both Role=1 (host) and Role=3 (guest) exist, keep Role=1 (host) only
             if #list > 1 then
                 for _, e in ipairs(list) do if e.role == 1 then keep = e; break end end
             end
             keep = keep or list[1]
         end
-        -- If host list IS known and this character is NOT present on the host, keep stays nil (hide all copies)
         for _, e in ipairs(list) do
             if e == keep then
-                hostPos[#hostPos + 1] = { x = e.loc.X, y = e.loc.Y, z = e.loc.Z, cn = cn }
+                hostPos[#hostPos + 1] = { x = e.loc.X, y = e.loc.Y }
                 if MP.hbDupHidden[e.a] then
                     pcall(function() e.q:SetProgressVisibility(true) end)
                     pcall(function() e.q:SetActorHiddenInGame(false) end)
-                    pcall(function() e.q:SetActorEnableCollision(true) end)
-                    local m = try(function() return e.q.Mesh end)
-                    if valid(m) then
-                        pcall(function() m:SetHiddenInGame(false, true) end)
-                        pcall(function() m:SetVisibility(true, true) end)
-                    end
                 end
             else
                 newDup[e.a] = true
-                hidPos[#hidPos + 1] = { x = e.loc.X, y = e.loc.Y, z = e.loc.Z, cn = cn }
-                local wasHid = try(function() return e.q.bHidden end) == true
-                local m = try(function() return e.q.Mesh end)
-                local mHid = valid(m) and try(function() return m.bHiddenInGame end) == true
-                if not wasHid or not mHid then
+                hidPos[#hidPos + 1] = { x = e.loc.X, y = e.loc.Y }
+                if try(function() return e.q.bHidden end) ~= true or try(function() return e.q.bProgressVisibility end) ~= false then
                     pcall(function() e.q:SetProgressVisibility(false) end)
                     pcall(function() e.q:SetActorHiddenInGame(true) end)
-                    pcall(function() e.q:SetActorEnableCollision(false) end)
-                    if valid(m) then
-                        pcall(function() m:SetHiddenInGame(true, true) end)
-                        pcall(function() m:SetVisibility(false, true) end)
-                    end
                     newlyHidden = newlyHidden + 1
                 end
             end
@@ -10012,57 +9961,32 @@ function MP.hbNpcGuestTick()
     MP.hbDupHidden = newDup
     if newlyHidden > 0 then log("hb npc sync (guest): hid " .. newlyHidden .. " duplicate/non-host Home Base NPC(s)") end
 
-    -- 3. Enable guest interaction on Host NPCs' BP_ScenarioStarter triggers and disable ghost triggers on hidden duplicates
-    local activeBtns = {}
-    local claimedHost = {}
-    for _, clsName in ipairs({ "BP_ScenarioStarter_Sphere_C", "BP_ScenarioStarter_C" }) do
-        for _, tr in ipairs(FindAllOf(clsName) or {}) do
-            if valid(tr) then
+    -- Quietly hide ghost ScenarioStarter triggers belonging strictly to hidden duplicate NPCs (native FieldTriggerBase scan only)
+    if #hidPos > 0 then
+        for _, tr in ipairs(FindAllOf("FieldTriggerBase") or {}) do
+            if valid(tr) and name(tr):find("ScenarioStarter", 1, true) then
                 local tl = try(function() return tr:K2_GetActorLocation() end)
                 if tl and tl.Z > 35000 then
-                    local bestH, bestHi = 1e9, nil
-                    for hi, hp in ipairs(hostPos) do
+                    local bestH, bestD = 1e9, 1e9
+                    for _, hp in ipairs(hostPos) do
                         local dx, dy = tl.X - hp.x, tl.Y - hp.y
                         local d = math.sqrt(dx * dx + dy * dy)
-                        if d < bestH then bestH = d; bestHi = hi end
+                        if d < bestH then bestH = d end
                     end
-                    local bestD = 1e9
                     for _, dp in ipairs(hidPos) do
                         local dx, dy = tl.X - dp.x, tl.Y - dp.y
                         local d = math.sqrt(dx * dx + dy * dy)
                         if d < bestD then bestD = d end
                     end
-                    if bestD < 200 and bestD + 25 < bestH then
-                        -- Ghost trigger belonging strictly to a hidden duplicate NPC -> disable it
-                        pcall(function() tr:SetActorEnableCollision(false) end)
+                    if bestD < 180 and bestD + 25 < bestH then
                         pcall(function() tr:SetGimmickVisibility(false) end)
-                        pcall(function() tr:SetActorHiddenInGame(true) end)
-                    elseif bestHi and bestH < 280 then
-                        local role = try(function() return tr.Role end) or 0
-                        local prev = claimedHost[bestHi]
-                        -- Keep at most one active talk trigger per Host NPC (preferring local Role=3 starter at the Host NPC's exact spot so menus always run locally)
-                        if not prev or (role == 3 and prev.role ~= 3) then
-                            if prev then
-                                pcall(function() prev.tr:SetActorEnableCollision(false) end)
-                                pcall(function() prev.tr:SetGimmickVisibility(false) end)
-                            end
-                            claimedHost[bestHi] = { tr = tr, role = role }
-                        else
-                            pcall(function() tr:SetActorEnableCollision(false) end)
-                            pcall(function() tr:SetGimmickVisibility(false) end)
-                        end
+                    elseif bestH < 240 then
+                        pcall(function() tr:SetGimmickVisibility(true) end)
                     end
                 end
             end
         end
     end
-    for _, e in pairs(claimedHost) do
-        pcall(function() e.tr:SetActorHiddenInGame(false) end)
-        pcall(function() e.tr:SetActorEnableCollision(true) end)
-        pcall(function() e.tr:SetGimmickVisibility(true) end)
-        activeBtns[#activeBtns + 1] = e.tr
-    end
-    MP.hbNpcBtns = activeBtns
 end
 -- Recording round (11-06, rec=1 in CoopNative.ini): one rich log on both PCs instead of many small tests. Log only, except that vis_mirror=0
 -- switches the visibility mirror off so that the game's own behaviour shows. recEvent runs on the host and tells every guest, so both
