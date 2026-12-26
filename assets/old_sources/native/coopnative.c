@@ -1983,6 +1983,76 @@ static uint64_t detour_close_session(void *ctx, uint8_t bits) {
     return g_orig_close_session(ctx, bits);
 }
 
+// 3+ player support (v1.0.2): Code Vein hardcodes a 2-player limit in two UE4 host-session functions:
+// 1. UAppOnlineWrapper::MakeSessionSettings (stub 0x14082B1A0 -> body 0x146E801A0) hardcodes
+//    FOnlineSessionSettings::NumPublicConnections = 2 at +0x08 of the allocated settings struct.
+// 2. IsOnlineSessionFull (stub 0x140812960 -> body 0x146E51190, called by both AAppGameSession::AtCapacity
+//    and AppSessionCheckApproveLogin -> "cvjf1") counts active players (mgr+256 - mgr+300) plus valid
+//    pending connections in the TSet at mgr+344 and hardcodes `count >= 2` (0x146E51555: cmpl $2, %esi).
+// Hooking both stubs expands UE4's host capacity to g_max_players without touching Steamworks or .code.
+#define ADDR_MAKE_SESSION_SETTINGS 0x14082B1A0ULL
+#define ADDR_IS_SESSION_FULL       0x140812960ULL
+#define ADDR_GET_SESSION_MGR_OBJ   0x140823720ULL
+#define ADDR_WEAK_PTR_IS_VALID     0x140EC50C0ULL
+typedef void *(*make_session_settings_fn)(void *self, void **out, const void *in_settings);
+static make_session_settings_fn g_orig_make_session_settings;
+static void *detour_make_session_settings(void *self, void **out, const void *in_settings) {
+    void *ret = g_orig_make_session_settings(self, out, in_settings);
+    if (g_max_players > 2 && out && readable((uintptr_t)out, 8)) {
+        uintptr_t ss = (uintptr_t)(*out);
+        if (ss && readable(ss + 8, 8)) {
+            int32_t cur = *(int32_t *)(ss + 8);
+            if (cur > 0 && cur < g_max_players) {
+                *(int32_t *)(ss + 8) = (int32_t)g_max_players;
+                logf_("session cap: MakeSessionSettings NumPublicConnections %d -> %ld", (int)cur, g_max_players);
+            }
+        }
+    }
+    return ret;
+}
+
+typedef uint8_t (*is_session_full_fn)(void *ctx);
+static is_session_full_fn g_orig_is_session_full;
+static uint8_t detour_is_session_full(void *ctx) {
+    uint8_t orig = g_orig_is_session_full(ctx);
+    if (!orig || g_max_players <= 2) return orig;
+    void *mgr = ((void *(*)(void *))ADDR_GET_SESSION_MGR_OBJ)(ctx);
+    if (!mgr || !readable((uintptr_t)mgr + 248, 160)) return orig;
+    int32_t active = *(int32_t *)((uint8_t *)mgr + 256) - *(int32_t *)((uint8_t *)mgr + 300);
+    if (active < 0) active = 0;
+    int32_t pending = 0;
+    uintptr_t pdata = *(uintptr_t *)((uint8_t *)mgr + 344);
+    int32_t pnum = *(int32_t *)((uint8_t *)mgr + 352);
+    int32_t pfree = *(int32_t *)((uint8_t *)mgr + 396);
+    int32_t pbits_num = *(int32_t *)((uint8_t *)mgr + 384);
+    if (pdata && pnum > 0 && pnum - pfree > 0 && pnum <= 64 && pbits_num >= pnum) {
+        uintptr_t sec = *(uintptr_t *)((uint8_t *)mgr + 376);
+        uintptr_t bits_addr = sec ? sec : ((uintptr_t)mgr + 360);
+        size_t words = (size_t)((pnum + 31) / 32);
+        if (readable(bits_addr, words * 4) && readable(pdata, (size_t)pnum * 16)) {
+            uint8_t (*weak_valid)(const void *) = (uint8_t (*)(const void *))ADDR_WEAK_PTR_IS_VALID;
+            for (int32_t i = 0; i < pnum; i++) {
+                uint32_t w = ((const uint32_t *)bits_addr)[i >> 5];
+                if (w & (1u << (i & 31))) {
+                    if (weak_valid((const void *)(pdata + (uintptr_t)i * 16))) pending++;
+                }
+            }
+        }
+    }
+    int32_t total = active + pending;
+    uint8_t full = (total >= g_max_players) ? 1 : 0;
+    {
+        static ULONGLONG last_log;
+        ULONGLONG now = GetTickCount64();
+        if (now - last_log > 1500) {
+            last_log = now;
+            logf_("session cap: IsOnlineSessionFull active=%d pending=%d total=%d max=%ld -> %s (vanilla was full)",
+                  (int)active, (int)pending, (int)total, g_max_players, full ? "FULL" : "ALLOW");
+        }
+    }
+    return full;
+}
+
 // R6 v2: skipping the session part was not enough: the rest also changes the Mistle actor itself and asserted on the guest
 // (CheckPointBase.cpp:850). With guest_rest=1 the guest's E press at an opened Mistle no longer runs the Mistle's
 // ProcessInputButtonEvent (vtable +0x618 -> stub 0x1406BB510 -> body 0x146A1CB70(mistle, pressed, character)) at all; CoopNative
@@ -8276,6 +8346,12 @@ static DWORD WINAPI worker(LPVOID unused) {
             "\xE9\x5B\x16\x36\x06\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC", (void *)detour_mistle_input, (void **)&g_orig_mistle_input);
     install("CloseOnlineSession", ADDR_CLOSE_SESSION,
             "\xE9\x2B\x4D\x64\x06\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC", (void *)detour_close_session, (void **)&g_orig_close_session);
+    if (g_max_players > 2) {
+        install("MakeSessionSettings", ADDR_MAKE_SESSION_SETTINGS,
+                "\xE9\xFB\x4F\x65\x06\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC", (void *)detour_make_session_settings, (void **)&g_orig_make_session_settings);
+        install("IsOnlineSessionFull", ADDR_IS_SESSION_FULL,
+                "\xE9\x2B\xE8\x63\x06\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC", (void *)detour_is_session_full, (void **)&g_orig_is_session_full);
+    }
     install("IsNeverRevive", ADDR_NEVER_REVIVE,
             "\xE9\x9B\x40\xC4\x05\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC", (void *)detour_never_revive, (void **)&g_orig_never_revive);
     install("ExecuteDisappearExpression", ADDR_EXEC_DISAPPEAR,
