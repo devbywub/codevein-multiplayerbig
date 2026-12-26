@@ -4088,6 +4088,7 @@ static void uk_poll_bind(uk_bind_t *b, const char *label, const char *fname, WOR
     b->was = all;
 }
 #include "coop_wheel.h"
+#include "coop_partyhud.h"
 
 static DWORD WINAPI uk_thread(LPVOID unused) {
     (void)unused;
@@ -4111,7 +4112,10 @@ static DWORD WINAPI uk_thread(LPVOID unused) {
         DeleteFileA(sp);
         snprintf(sp, sizeof sp, "%sCoopNative.emotewheel", g_dir);
         DeleteFileA(sp);
+        snprintf(sp, sizeof sp, "%sCoopNative.partyhud", g_dir);
+        DeleteFileA(sp);
     }
+    ph_start();
     for (;;) {
         int any_n = binds[0].n || binds[1].n || binds[2].n || binds[3].n;
         Sleep(g_emw_open ? 16 : (any_n ? 25 : 500));
@@ -8107,7 +8111,7 @@ static void clear_stale_files(void) {
         "CoopNative.sceneblocked", "CoopNative.arrive", "CoopNative.arrgo", "CoopNative.flowhold",
         "CoopNative.scenegate", "CoopNative.bcend", "CoopNative.memlift", "CoopNative.memreq",
         "CoopNative.restseen", "CoopNative.saveblock", "CoopNative.unstuck", "CoopNative.partymenu",
-        "CoopNative.emotemenu", "CoopNative.emoteopen", "CoopNative.emotekey", "CoopNative.emotewheel",
+        "CoopNative.emotemenu", "CoopNative.emoteopen", "CoopNative.emotekey", "CoopNative.emotewheel", "CoopNative.partyhud",
         "CoopNative.discord", "CoopNative.discordjoin", "CoopNative.discordnotice"
     };
     char p[MAX_PATH + 32];

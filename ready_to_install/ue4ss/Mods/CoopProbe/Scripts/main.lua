@@ -12249,7 +12249,7 @@ end
 -- ---- Synced Left-Side Party HP HUD (shows ALL co-op teammates with server-authoritative HP) ----
 function MP.partyHpHostTick()
     local now = os.clock()
-    if now - (MP.partyHpHostPollAt or -1000) < 0.4 then return end
+    if now - (MP.partyHpHostPollAt or -1000) < 0.25 then return end
     MP.partyHpHostPollAt = now
     local gs = appGS()
     if not valid(gs) or try(function() return gs.Role end) ~= 3 then return end
@@ -12257,32 +12257,41 @@ function MP.partyHpHostTick()
     if #guests == 0 then MP.partyHpSent = ""; return end
     local helper = StaticFindObject("/Script/Extensions.Default__CharacterHelper")
     if not valid(helper) then return end
-    local parts = {}
+    local seen, parts = {}, {}
+    local function addPlayer(pn, p)
+        if type(pn) ~= "string" or pn == "" or seen[pn] then return end
+        seen[pn] = true
+        local safeN = pn:gsub("[=|;\r\n]", " ")
+        local pOk = valid(p) and name(p):find("BP_Player_C", 1, true) ~= nil
+        local hp, mx, dy = 0, 0, 0
+        if pOk then
+            hp = try(function() return helper:GetHealth(p) end) or 0
+            mx = try(function() return helper:GetMaxHealth(p) end) or 0
+            if try(function() return helper:IsDying(p) end) == true or try(function() return helper:IsDeath(p) end) == true then dy = 1 end
+        else
+            dy = 2   -- no pawn / spectating
+        end
+        local ihp, imx = math.floor(hp + 0.5), math.floor(mx + 0.5)
+        MP.partyHp[pn] = { hp = ihp, max = imx, dying = dy, at = now }
+        parts[#parts + 1] = string.format("%s=%d|%d|%d", safeN, ihp, imx, dy)
+    end
     for _, c in ipairs(FindAllOf("ActionPlayerController_C") or {}) do
         if valid(c) then
             local ps = try(function() return c.PlayerState end)
             local pn = valid(ps) and try(function() return ps.PlayerName:ToString() end) or nil
-            if type(pn) == "string" and pn ~= "" then
-                local safeN = pn:gsub("[=|;]", " ")
-                local p = try(function() return c.Pawn end)
-                local pOk = valid(p) and name(p):find("BP_Player_C", 1, true) ~= nil
-                local hp, mx, dy = 0, 0, 0
-                if pOk then
-                    hp = try(function() return helper:GetHealth(p) end) or 0
-                    mx = try(function() return helper:GetMaxHealth(p) end) or 0
-                    if try(function() return helper:IsDying(p) end) == true or try(function() return helper:IsDeath(p) end) == true then dy = 1 end
-                else
-                    dy = 2   -- no pawn / spectating
-                end
-                local ihp, imx = math.floor(hp + 0.5), math.floor(mx + 0.5)
-                MP.partyHp[pn] = { hp = ihp, max = imx, dying = dy, at = now }
-                parts[#parts + 1] = string.format("%s=%d|%d|%d", safeN, ihp, imx, dy)
-            end
+            addPlayer(pn, try(function() return c.Pawn end))
+        end
+    end
+    for _, p in ipairs(FindAllOf("BP_Player_C") or {}) do
+        if valid(p) then
+            local ps = try(function() return p.PlayerState end)
+            local pn = valid(ps) and try(function() return ps.PlayerName:ToString() end) or nil
+            addPlayer(pn, p)
         end
     end
     table.sort(parts)
     local msg = table.concat(parts, ";")
-    if msg ~= "" and (msg ~= MP.partyHpSent or now - MP.partyHpSentAt >= 3.0) then
+    if msg ~= "" and (msg ~= MP.partyHpSent or now - MP.partyHpSentAt >= 2.0) then
         MP.partyHpSent = msg
         MP.partyHpSentAt = now
         voteSendAll("CoopPartyHP:" .. msg)
@@ -12300,6 +12309,18 @@ function MP.partyHpReceive(text)
     end
 end
 
+function MP.partyHudWriteNative(txt)
+    if txt == MP.partyHudLastTxt then return end
+    MP.partyHudLastTxt = txt
+    local p = WIN64 .. "\\plugins\\CoopNative.partyhud"
+    if not txt or txt == "" then
+        os.remove(p)
+        return
+    end
+    local f = io.open(p, "w")
+    if f then f:write(txt); f:close() end
+end
+
 function MP.partyHudTick()
     local now = os.clock()
     if now - MP.partyHudAt < 0.25 then return end
@@ -12311,11 +12332,12 @@ function MP.partyHudTick()
     for _, w in ipairs(FindAllOf("WDT_PlayerIndicator_C") or {}) do
         if valid(w) and try(function() return w:IsInViewport() end) == true then pi = w; break end
     end
-    if not valid(pi) then return end
-    local gInd = try(function() return pi.WDT_GuestIndicator end)
-    local bInd = try(function() return pi.WDT_BuddyIndicator end)
-    if not multi then
-        if MP.partyHudManagedBuddy and valid(bInd) then
+    local gInd = valid(pi) and try(function() return pi.WDT_GuestIndicator end) or nil
+    local bInd = valid(pi) and try(function() return pi.WDT_BuddyIndicator end) or nil
+
+    if not multi or coopLoading or unstuckSeqPlaying() then
+        MP.partyHudWriteNative("")
+        if not multi and MP.partyHudManagedBuddy and valid(bInd) then
             MP.partyHudManagedBuddy = false
             local pc0 = localPC()
             local me0 = valid(pc0) and try(function() return pc0.Pawn end) or nil
@@ -12325,17 +12347,20 @@ function MP.partyHudTick()
         end
         return
     end
-    -- Respect game HUD visibility (hide during cutscenes, loading, or FieldMenu)
-    local hpPage = try(function() return pi.WDT_PlayerHPBarPage_92 end)
-    local hudShown = (not valid(hpPage)) or (try(function() return hpPage:GetVisibility() end) ~= 1)
-    if not hudShown or unstuckSeqPlaying() then return end
 
-    local pc = localPC()
-    local me = valid(pc) and try(function() return pc.Pawn end) or nil
+    -- Respect game HUD visibility when player indicator is present (hide in menus/cutscenes)
+    if valid(pi) then
+        local hpPage = try(function() return pi.WDT_PlayerHPBarPage_92 end)
+        if valid(hpPage) and try(function() return hpPage:GetVisibility() end) == 1 then
+            MP.partyHudWriteNative("")
+            return
+        end
+    end
+
     local helper = StaticFindObject("/Script/Extensions.Default__CharacterHelper")
     if not valid(helper) then return end
 
-    -- Build live teammate list (all other players excluding local player)
+    -- Build live teammate list (ALL other human players in the session)
     local roster = MP.collectRoster()
     local others = {}
     local pawnByName = {}
@@ -12351,56 +12376,39 @@ function MP.partyHudTick()
             local p = pawnByName[entry.name]
             local synced = MP.partyHp[entry.name]
             local useSync = synced and (now - (synced.at or 0) < 8) and (synced.max > 0 or synced.dying == 2)
-            local hp, mx, dying = 0, 100, false
+            local hp, mx, state = 0, 100, 0
             if useSync then
-                hp, mx, dying = synced.hp, math.max(synced.max, 1), (synced.dying == 1)
+                hp = math.max(0, synced.hp or 0)
+                mx = math.max(1, synced.max or 1)
+                state = synced.dying or 0
             elseif valid(p) then
-                hp = try(function() return helper:GetHealth(p) end) or 0
-                mx = try(function() return helper:GetMaxHealth(p) end) or 100
+                hp = math.floor((try(function() return helper:GetHealth(p) end) or 0) + 0.5)
+                mx = math.floor((try(function() return helper:GetMaxHealth(p) end) or 100) + 0.5)
                 if mx <= 0 then mx = 100 end
-                dying = try(function() return helper:IsDying(p) end) == true or try(function() return helper:IsDeath(p) end) == true
+                if try(function() return helper:IsDying(p) end) == true or try(function() return helper:IsDeath(p) end) == true then state = 1 end
+            else
+                state = 2
             end
-            others[#others + 1] = { name = entry.name, isHost = entry.isHost, pawn = p, hp = hp, max = mx, dying = dying, noBody = (useSync and synced.dying == 2) }
+            others[#others + 1] = { name = entry.name, isHost = entry.isHost, hp = hp, max = mx, state = state }
         end
     end
 
-    -- Align Slot 1 (WDT_GuestIndicator) with whichever human teammate the game's slot 0 already tracks to prevent flicker
-    local native0 = valid(me) and try(function() return helper:GetBuddyInstance(me, 0) end) or nil
-    local native0Addr = valid(native0) and try(function() return native0:GetAddress() end) or nil
-    if native0Addr and #others >= 2 then
-        for i = 2, #others do
-            if valid(others[i].pawn) and try(function() return others[i].pawn:GetAddress() end) == native0Addr then
-                others[1], others[i] = others[i], others[1]
-                break
-            end
-        end
+    if #others == 0 then
+        MP.partyHudWriteNative("")
+        return
     end
 
-    local function applySlot(ind, t)
-        if not valid(ind) or not t then return end
-        local label = t.noBody and (t.name .. " [Spectating]") or t.name
-        pcall(function() ind:SetVisibility(4) end)
-        pcall(function() ind:UpdateCharacterNameIndicator(FText(label)) end)
-        pcall(function() ind:ShowDyingIndicator(t.dying == true) end)
-        pcall(function() ind:UpdateHPIndicator(t.hp, t.max) end)
-        local piece = try(function() return ind.WDT_NPCIndicatorFixPositionPiece end)
-        if valid(piece) then
-            pcall(function() piece:UpdatePlayerName(FText(label)) end)
-            pcall(function() piece:UpdatePlayerHpBar(t.hp, t.max) end)
-        end
+    -- Write synced teammate HP to CoopNative.partyhud for the native left-side overlay HUD!
+    local lines = {}
+    for i = 1, math.min(#others, 4) do
+        local t = others[i]
+        local safeN = t.name:gsub("[|\r\n]", " ")
+        lines[#lines + 1] = string.format("%s|%d|%d|%d|%d", safeN, t.isHost and 1 or 0, t.hp, t.max, t.state)
     end
+    MP.partyHudWriteNative(table.concat(lines, "\n") .. "\n")
 
-    if others[1] and valid(gInd) then
-        applySlot(gInd, others[1])
-    end
-    if others[2] and valid(bInd) then
-        MP.partyHudManagedBuddy = true
-        applySlot(bInd, others[2])
-    elseif MP.partyHudManagedBuddy and valid(bInd) then
-        MP.partyHudManagedBuddy = false
-        local ai1 = valid(me) and try(function() return helper:GetBuddyInstance(me, 1) end) or nil
-        if not valid(ai1) then pcall(function() bInd:SetVisibility(1) end) end
-    end
+    -- Hide the single buggy/desynced vanilla WDT_GuestIndicator so our synced native Party HUD replaces it cleanly
+    if valid(gInd) then pcall(function() gInd:SetVisibility(1) end) end
 end
 
 function MP.partyMenuBuildText()
@@ -15997,7 +16005,7 @@ coopLoopGT(200, function()
         local okt, et = pcall(groupTeleport)
         if not coopLoading then pcall(MP.spawnQueueTick) end
         if not coopLoading then pcall(MP.partyHpHostTick) end
-        if not coopLoading then pcall(MP.partyHudTick) end
+        pcall(MP.partyHudTick)
         if not okt and not teleportErr then teleportErr = true; log("group teleport ERROR " .. tostring(et):sub(1, 160)) end
         if not okk and not keepErr then keepErr = true; log("keep dying ERROR " .. tostring(ek):sub(1, 160)) end
         if not okr and not respawnErr then respawnErr = true; log("group respawn ERROR " .. tostring(er):sub(1, 160)) end

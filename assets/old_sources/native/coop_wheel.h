@@ -156,7 +156,7 @@ static void emw_render(HDC memdc) {
 
     char names[EMW_SLOTS][96];
     int has_aud[EMW_SLOTS];
-    int total_emotes = 0, total_pages = 1, page_count = 0;
+    int total_emotes = 0, total_pages = 1;
     memset(names, 0, sizeof names);
     memset(has_aud, 0, sizeof has_aud);
 
@@ -171,7 +171,6 @@ static void emw_render(HDC memdc) {
         if (start + i < total_emotes) {
             snprintf(names[i], sizeof names[i], "%s", g_em_clips[start + i].display);
             has_aud[i] = g_em_clips[start + i].audio[0] ? 1 : 0;
-            page_count++;
         }
     }
     ReleaseSRWLockShared(&g_em_lock);
