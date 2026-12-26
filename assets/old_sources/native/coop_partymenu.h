@@ -340,15 +340,18 @@ static void pm_activate_btn(int btn_idx, int click_x) {
         pm_roster_t r; pm_read_roster(&r);
         if (r.can_summon) {
             pm_write_action("summon");
+            coop_menu_set_grace(200);
             InterlockedExchange(&g_pm_open, 0);
         }
     } else if (btn_idx == 5) {
         pm_roster_t r; pm_read_roster(&r);
         if (r.multi) {
             pm_write_action("unstuck");
+            coop_menu_set_grace(200);
             InterlockedExchange(&g_pm_open, 0);
         }
     } else if (btn_idx == 6) {
+        coop_menu_set_grace(200);
         InterlockedExchange(&g_pm_open, 0);
     }
 }
@@ -432,7 +435,8 @@ static DWORD WINAPI pm_thread(LPVOID unused) {
             InterlockedExchange(&g_pm_dirty, 1);
             ShowWindow(hw, SW_SHOWNOACTIVATE);
             SetWindowPos(hw, HWND_TOPMOST, (int)g_pm_win_x, (int)g_pm_win_y, PM_W, PM_H, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-            // Tell Lua to show mouse cursor cleanly while F10 is open
+            ClipCursor(NULL);
+            // Tell Lua to show mouse cursor & flush held movement keys cleanly while F10 is open
             pm_write_action("cursor_on");
             shown = 1;
             last_refresh = 0;
@@ -492,6 +496,7 @@ static void pm_poll(HWND game_hwnd, const uk_bind_t *kb_bind, const uk_bind_t *g
     if (trig) {
         pm_start();
         if (g_pm_open) {
+            coop_menu_set_grace(200);
             InterlockedExchange(&g_pm_open, 0);
         } else {
             // Close radial wheel if open
@@ -526,7 +531,7 @@ static void pm_poll(HWND game_hwnd, const uk_bind_t *kb_bind, const uk_bind_t *g
     if (!rise) return;
 
     int foc = (int)g_pm_focus;
-    if (rise & (1u << 5)) { InterlockedExchange(&g_pm_open, 0); return; }
+    if (rise & (1u << 5)) { coop_menu_set_grace(200); InterlockedExchange(&g_pm_open, 0); return; }
     if (rise & (1u << 6)) { pm_activate_btn(3, 0); return; }
 
     // Volume always adjusts directly on LB/RB or -/+, or Left/Right when focus == 0!
@@ -548,5 +553,11 @@ static void pm_poll(HWND game_hwnd, const uk_bind_t *kb_bind, const uk_bind_t *g
 }
 
 static void pm_force_hide(void) {
-    InterlockedExchange(&g_pm_open, 0);
+    if (InterlockedExchange(&g_pm_open, 0)) coop_menu_set_grace(150);
+}
+
+static int coop_menu_blocks_input(void) {
+    if (g_pm_open || g_emw_open) return 1;
+    ULONGLONG u = g_menu_unlock_until;
+    return u && GetTickCount64() < u;
 }

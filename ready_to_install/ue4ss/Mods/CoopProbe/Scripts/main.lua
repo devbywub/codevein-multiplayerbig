@@ -12721,9 +12721,14 @@ function MP.partyMenuTick(world)
             af:close(); os.remove(ap)
             local pc = localPC()
             if act == "cursor_on" then
-                if valid(pc) then pcall(function() pc.bShowMouseCursor = true end) end
+                if valid(pc) then
+                    pcall(function() pc:FlushPressedKeys() end)
+                    pcall(function() pc.bShowMouseCursor = true end)
+                end
             elseif act == "cursor_off" then
                 if valid(pc) then pcall(function() pc.bShowMouseCursor = false end) end
+            elseif act == "flush_keys" then
+                if valid(pc) then pcall(function() pc:FlushPressedKeys() end) end
             elseif act == "summon" then
                 pcall(MP.summonAllGuests)
             elseif act == "unstuck" then

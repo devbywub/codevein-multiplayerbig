@@ -4169,6 +4169,70 @@ static void uk_poll_bind(uk_bind_t *b, const char *label, const char *fname, WOR
 #include "coop_partyhud.h"
 #include "coop_partymenu.h"
 
+// Native input isolation while our F10 Party Menu or F7 Radial Wheel is open:
+// - Hooks XInputGetState across XINPUT1_3 / 1_4 / 9_1_0 so UE4 sees zeroed sticks/buttons/triggers
+//   (no character walking, no camera spinning, no dodging/attacking), while uk_thread reads the raw trampoline!
+// - Hooks SetCursorPos so UE4 cannot snap the mouse back to center while F10 is open.
+static pn_xget_fn g_xi_orig[3];
+static volatile LONG g_xi_hooked[3];
+static volatile LONG g_xi_zero_pkt = 10000;
+typedef BOOL (WINAPI *setcursorpos_fn)(int X, int Y);
+static setcursorpos_fn g_orig_setcursorpos;
+
+static DWORD WINAPI xi_filter_call(pn_xget_fn orig, DWORD user, pn_xstate *s) {
+    DWORD r = orig ? orig(user, s) : ERROR_DEVICE_NOT_CONNECTED;
+    if (r == 0 && s && coop_menu_blocks_input()) {
+        s->packet = (DWORD)InterlockedIncrement(&g_xi_zero_pkt);
+        s->buttons = 0;
+        s->lt = 0;
+        s->rt = 0;
+        s->lx = 0;
+        s->ly = 0;
+        s->rx = 0;
+        s->ry = 0;
+    }
+    return r;
+}
+static DWORD WINAPI detour_xi_0(DWORD u, pn_xstate *s) { return xi_filter_call(g_xi_orig[0], u, s); }
+static DWORD WINAPI detour_xi_1(DWORD u, pn_xstate *s) { return xi_filter_call(g_xi_orig[1], u, s); }
+static DWORD WINAPI detour_xi_2(DWORD u, pn_xstate *s) { return xi_filter_call(g_xi_orig[2], u, s); }
+
+static BOOL WINAPI detour_setcursorpos(int x, int y) {
+    if (g_pm_open) return TRUE;   // keep cursor free for clicking F10 buttons
+    return g_orig_setcursorpos ? g_orig_setcursorpos(x, y) : TRUE;
+}
+
+static void coop_install_input_blocks(void) {
+    static const char *const dlls[3] = { "xinput1_3.dll", "xinput1_4.dll", "xinput9_1_0.dll" };
+    static void *const dets[3] = { (void *)detour_xi_0, (void *)detour_xi_1, (void *)detour_xi_2 };
+    for (int i = 0; i < 3; i++) {
+        if (g_xi_hooked[i]) continue;
+        HMODULE h = GetModuleHandleA(dlls[i]);
+        if (!h && i == 0) h = LoadLibraryA(dlls[i]);
+        if (!h) continue;
+        void *fn = (void *)GetProcAddress(h, "XInputGetState");
+        if (!fn) continue;
+        if (MH_CreateHook(fn, dets[i], (void **)&g_xi_orig[i]) == MH_OK && MH_EnableHook(fn) == MH_OK) {
+            g_xi_hooked[i] = 1;
+            logf_("menu input lock: hooked %s!XInputGetState (controller blocked for game while F10/F7 open)", dlls[i]);
+        }
+    }
+    if (!g_orig_setcursorpos) {
+        HMODULE u32 = GetModuleHandleA("user32.dll");
+        void *sc = u32 ? (void *)GetProcAddress(u32, "SetCursorPos") : NULL;
+        if (sc && MH_CreateHook(sc, (void *)detour_setcursorpos, (void **)&g_orig_setcursorpos) == MH_OK) {
+            MH_EnableHook(sc);
+        }
+    }
+}
+
+static DWORD coop_raw_xinput_get(DWORD user, pn_xstate *s, pn_xget_fn fallback) {
+    for (int i = 0; i < 3; i++) {
+        if (g_xi_orig[i]) return g_xi_orig[i](user, s);
+    }
+    return fallback ? fallback(user, s) : ERROR_DEVICE_NOT_CONNECTED;
+}
+
 static DWORD WINAPI uk_thread(LPVOID unused) {
     (void)unused;
     uk_bind_t binds[5];
@@ -4231,17 +4295,18 @@ static DWORD WINAPI uk_thread(LPVOID unused) {
             continue;
         }
         WORD btn = 0; BYTE lt = 0, rt = 0; SHORT lx = 0, ly = 0, rx = 0, ry = 0;
-        if (!xget && (binds[1].n || binds[2].n || binds[3].n || binds[4].n)) {
-            HMODULE x = LoadLibraryA("xinput1_4.dll");
-            if (!x) x = LoadLibraryA("xinput1_3.dll");
+        if (!g_hook_batch && (!g_xi_hooked[0] || !g_orig_setcursorpos)) coop_install_input_blocks();
+        if (!xget && !g_xi_orig[0] && !g_xi_orig[1] && !g_xi_orig[2] && (binds[1].n || binds[2].n || binds[3].n || binds[4].n)) {
+            HMODULE x = LoadLibraryA("xinput1_3.dll");
+            if (!x) x = LoadLibraryA("xinput1_4.dll");
             if (!x) x = LoadLibraryA("xinput9_1_0.dll");
             if (x) xget = (pn_xget_fn)GetProcAddress(x, "XInputGetState");
         }
-        if (xget) {
-            if (now - scan_at > 3000) { scan_at = now; for (int i = 0; i < 4; i++) { pn_xstate s; pads[i] = xget((DWORD)i, &s) == 0; } }
+        if (g_xi_orig[0] || g_xi_orig[1] || g_xi_orig[2] || xget) {
+            if (now - scan_at > 3000) { scan_at = now; for (int i = 0; i < 4; i++) { pn_xstate s; pads[i] = coop_raw_xinput_get((DWORD)i, &s, xget) == 0; } }
             for (int i = 0; i < 4; i++) if (pads[i]) {
                 pn_xstate s;
-                if (xget((DWORD)i, &s) == 0) {
+                if (coop_raw_xinput_get((DWORD)i, &s, xget) == 0) {
                     btn |= s.buttons;
                     if (s.lt > lt) lt = s.lt;
                     if (s.rt > rt) rt = s.rt;
@@ -5192,6 +5257,28 @@ static DWORD WINAPI gs_close_later(LPVOID unused) {
     return 0;
 }
 static LRESULT CALLBACK gs_wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (coop_menu_blocks_input()) {
+        switch (m) {
+        case WM_INPUT:
+        case WM_MOUSEMOVE:
+        case WM_LBUTTONDOWN:
+        case WM_LBUTTONDBLCLK:
+        case WM_RBUTTONDOWN:
+        case WM_RBUTTONDBLCLK:
+        case WM_MBUTTONDOWN:
+        case WM_MBUTTONDBLCLK:
+        case WM_MOUSEWHEEL:
+        case WM_MOUSEHWHEEL:
+        case WM_XBUTTONDOWN:
+        case WM_XBUTTONDBLCLK:
+        case WM_KEYDOWN:
+        case WM_CHAR:
+        case WM_DEADCHAR:
+            return 0;
+        default:
+            break;
+        }
+    }
     if (m == WM_CLOSE && !g_close_pass) {
         if (g_close_saving) return 0;   // already waiting on SaveASync: don't terminate mid-save on a second close click
         ULONGLONG before = gs_newest_save();
@@ -8332,7 +8419,8 @@ static DWORD WINAPI worker(LPVOID unused) {
         }
         if (g_lp_log_on || g_private_lobby || g_max_players > 2) CreateThread(NULL, 0, lp_thread, NULL, 0, NULL);
         if (have_wini && ini_is_on(wini, "memory_zone_host")) { g_mz_on = 1; CreateThread(NULL, 0, mz_thread, NULL, 0, NULL); }
-        if (have_wini && ini_is_on(wini, "guest_save")) { g_guest_save_on = 1; CreateThread(NULL, 0, gs_window_thread, NULL, 0, NULL); }
+        if (have_wini && ini_is_on(wini, "guest_save")) g_guest_save_on = 1;
+        CreateThread(NULL, 0, gs_window_thread, NULL, 0, NULL);
         if (have_wini && ini_is_on(wini, "sound_log")) {
             install("AkComponent:PostAkEvent", 0x154BD9CA0ULL, "\x49\x89\xE3\x53\x48\x83\xEC\x70\x49\x89\x6B\x08\x31\xDB\x49\x89",
                     (void *)detour_ak_comp_post, (void **)&g_orig_ak_comp_post);

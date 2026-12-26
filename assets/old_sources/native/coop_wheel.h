@@ -120,6 +120,19 @@ static volatile LONG g_emw_center_y = 540;
 static volatile LONG g_emw_thread_started = 0;
 static volatile LONG g_emw_raw_x = 0;
 static volatile LONG g_emw_raw_y = 0;
+static volatile ULONGLONG g_menu_unlock_until = 0;
+
+static void coop_menu_set_grace(ULONGLONG ms) {
+    ULONGLONG until = GetTickCount64() + ms;
+    if (until > g_menu_unlock_until) g_menu_unlock_until = until;
+}
+
+static void emw_write_flush(void) {
+    char p[MAX_PATH + 32];
+    snprintf(p, sizeof p, "%sCoopNative.partyaction", g_dir);
+    FILE *f = fopen(p, "w");
+    if (f) { fprintf(f, "flush_keys\n"); fclose(f); }
+}
 
 static void emw_write_action(const char *action) {
     char p[MAX_PATH + 32];
@@ -518,6 +531,7 @@ static void em_wheel_poll(HWND game_hwnd, const uk_bind_t *kb_bind, const uk_bin
             InterlockedExchange(&g_emw_has_angle, 0);
             InterlockedExchange(&g_emw_open, 1);
             InterlockedExchange(&g_emw_dirty, 1);
+            emw_write_flush();
         }
         return;
     }
@@ -567,6 +581,7 @@ static void em_wheel_poll(HWND game_hwnd, const uk_bind_t *kb_bind, const uk_bin
         // Immediate STOP emote & close
         cancelled = 1;
         open = 0;
+        coop_menu_set_grace(200);
         InterlockedExchange(&g_emw_open, 0);
         emw_write_action("stop");
         return;
@@ -575,6 +590,7 @@ static void em_wheel_poll(HWND game_hwnd, const uk_bind_t *kb_bind, const uk_bin
         // Cancel cleanly without playing
         cancelled = 1;
         open = 0;
+        coop_menu_set_grace(200);
         InterlockedExchange(&g_emw_open, 0);
         return;
     }
@@ -588,6 +604,7 @@ static void em_wheel_poll(HWND game_hwnd, const uk_bind_t *kb_bind, const uk_bin
             else cmd[0] = 0;
             ReleaseSRWLockShared(&g_em_lock);
             open = 0;
+            coop_menu_set_grace(200);
             InterlockedExchange(&g_emw_open, 0);
             if (cmd[0]) emw_write_action(cmd);
             return;
@@ -602,6 +619,7 @@ static void em_wheel_poll(HWND game_hwnd, const uk_bind_t *kb_bind, const uk_bin
             ReleaseSRWLockShared(&g_em_lock);
             if (cmd[0]) {
                 open = 0;
+                coop_menu_set_grace(200);
                 InterlockedExchange(&g_emw_open, 0);
                 emw_write_action(cmd);
                 return;
@@ -657,6 +675,7 @@ static void em_wheel_poll(HWND game_hwnd, const uk_bind_t *kb_bind, const uk_bin
     // ON RELEASE: play the selected emote immediately!
     if (!still_held) {
         open = 0;
+        coop_menu_set_grace(200);
         InterlockedExchange(&g_emw_open, 0);
         if (!cancelled && new_sel >= 0 && new_sel < EMW_SLOTS) {
             int idx = cur_page * EMW_SLOTS + new_sel;
@@ -670,5 +689,5 @@ static void em_wheel_poll(HWND game_hwnd, const uk_bind_t *kb_bind, const uk_bin
 }
 
 static void em_wheel_force_hide(void) {
-    InterlockedExchange(&g_emw_open, 0);
+    if (InterlockedExchange(&g_emw_open, 0)) coop_menu_set_grace(150);
 }
