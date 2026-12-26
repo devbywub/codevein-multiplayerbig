@@ -12989,6 +12989,27 @@ end
 function MP.emoteMenuTick(world)
     pcall(MP.emoteActiveTick, world)
     local now = os.clock()
+    -- Fast poll for native Fortnite Radial Wheel selection (CoopNative.emotewheel)
+    if now - (MP.emoteWheelAt or -1000) >= 0.05 then
+        MP.emoteWheelAt = now
+        local wp = WIN64 .. "\\plugins\\CoopNative.emotewheel"
+        local wf = io.open(wp, "r")
+        if wf then
+            local line = (wf:read("*l") or ""):gsub("[\r\n]+", "")
+            wf:close(); os.remove(wp)
+            if world and not coopLoading then
+                if line == "stop" then
+                    MP.emoteStopLocal("wheel stop")
+                    pcall(hudNotice, "Emote stopped", 2)
+                else
+                    local eid = line:match("^play%s+(.+)$")
+                    if eid and eid ~= "" then
+                        MP.emoteStartLocal(eid)
+                    end
+                end
+            end
+        end
+    end
     if now - MP.emoteFileAt >= 0.15 then
         MP.emoteFileAt = now
         local path = WIN64 .. "\\plugins\\CoopNative.emotemenu"

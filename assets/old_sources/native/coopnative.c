@@ -4087,6 +4087,8 @@ static void uk_poll_bind(uk_bind_t *b, const char *label, const char *fname, WOR
     }
     b->was = all;
 }
+#include "coop_wheel.h"
+
 static DWORD WINAPI uk_thread(LPVOID unused) {
     (void)unused;
     uk_bind_t binds[4];
@@ -4107,10 +4109,12 @@ static DWORD WINAPI uk_thread(LPVOID unused) {
         DeleteFileA(sp);
         snprintf(sp, sizeof sp, "%sCoopNative.emotekey", g_dir);
         DeleteFileA(sp);
+        snprintf(sp, sizeof sp, "%sCoopNative.emotewheel", g_dir);
+        DeleteFileA(sp);
     }
     for (;;) {
         int any_n = binds[0].n || binds[1].n || binds[2].n || binds[3].n;
-        Sleep(any_n ? 30 : 500);
+        Sleep(g_emw_open ? 16 : (any_n ? 25 : 500));
         ULONGLONG now = GetTickCount64();
         if (now - read_at >= 3000) {
             read_at = now;
@@ -4136,8 +4140,12 @@ static DWORD WINAPI uk_thread(LPVOID unused) {
         if (!binds[0].n && !binds[1].n && !binds[2].n && !binds[3].n) continue;
         HWND fg = GetForegroundWindow(); DWORD pid = 0;
         if (fg) GetWindowThreadProcessId(fg, &pid);
-        if (pid != GetCurrentProcessId()) { for (int i = 0; i < 4; i++) binds[i].was = 1; continue; }
-        WORD btn = 0; BYTE lt = 0, rt = 0; SHORT stick_ly = 0;
+        if (pid != GetCurrentProcessId()) {
+            for (int i = 0; i < 4; i++) binds[i].was = 1;
+            em_wheel_force_hide();
+            continue;
+        }
+        WORD btn = 0; BYTE lt = 0, rt = 0; SHORT lx = 0, ly = 0, rx = 0, ry = 0;
         if (!xget && (binds[2].n || binds[3].n)) {
             HMODULE x = LoadLibraryA("xinput1_4.dll");
             if (!x) x = LoadLibraryA("xinput1_3.dll");
@@ -4152,15 +4160,15 @@ static DWORD WINAPI uk_thread(LPVOID unused) {
                     btn |= s.buttons;
                     if (s.lt > lt) lt = s.lt;
                     if (s.rt > rt) rt = s.rt;
-                    if (abs((int)s.ly) > abs((int)stick_ly)) stick_ly = s.ly;
+                    if (abs((int)s.lx) + abs((int)s.ly) > abs((int)lx) + abs((int)ly)) { lx = s.lx; ly = s.ly; }
+                    if (abs((int)s.rx) + abs((int)s.ry) > abs((int)rx) + abs((int)ry)) { rx = s.rx; ry = s.ry; }
                 } else pads[i] = 0;
             }
         }
         uk_poll_bind(&binds[0], "unstuck key", "CoopNative.unstuck", btn, lt, rt, now);
         uk_poll_bind(&binds[1], "party menu key", "CoopNative.partymenu", btn, lt, rt, now);
-        uk_poll_bind(&binds[2], "emote menu key", "CoopNative.emotemenu", btn, lt, rt, now);
-        uk_poll_bind(&binds[3], "emote gamepad key", "CoopNative.emotemenu", btn, lt, rt, now);
-        if (binds[2].n || binds[3].n) em_poll_menu_keys(btn, stick_ly, now);
+        // Fortnite-style Radial Emote Wheel (hold -> aim with Right/Left stick or mouse -> release to dance!)
+        if (binds[2].n || binds[3].n) em_wheel_poll(fg, &binds[2], &binds[3], btn, lt, rt, lx, ly, rx, ry, now);
     }
     return 0;
 }
@@ -8099,7 +8107,7 @@ static void clear_stale_files(void) {
         "CoopNative.sceneblocked", "CoopNative.arrive", "CoopNative.arrgo", "CoopNative.flowhold",
         "CoopNative.scenegate", "CoopNative.bcend", "CoopNative.memlift", "CoopNative.memreq",
         "CoopNative.restseen", "CoopNative.saveblock", "CoopNative.unstuck", "CoopNative.partymenu",
-        "CoopNative.emotemenu", "CoopNative.emoteopen", "CoopNative.emotekey",
+        "CoopNative.emotemenu", "CoopNative.emoteopen", "CoopNative.emotekey", "CoopNative.emotewheel",
         "CoopNative.discord", "CoopNative.discordjoin", "CoopNative.discordnotice"
     };
     char p[MAX_PATH + 32];
