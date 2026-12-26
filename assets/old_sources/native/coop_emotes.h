@@ -628,22 +628,9 @@ static int em_cmp_clip(const void *a, const void *b) {
     return _stricmp(((const em_clip_t *)a)->id, ((const em_clip_t *)b)->id);
 }
 
-static void em_scan_dir(void) {
-    AcquireSRWLockExclusive(&g_em_lock);
-    // Stop active playback before reloading clips
-    memset(g_em_active, 0, sizeof g_em_active);
-    InterlockedExchange(&g_em_active_n, 0);
-    for (int i = 0; i < g_em_clip_n; i++) {
-        free(g_em_clips[i].quats);
-        free(g_em_clips[i].hips_delta);
-    }
-    g_em_clip_n = 0;
-
-    char emdir[MAX_PATH], pat[MAX_PATH];
-    snprintf(emdir, sizeof emdir, "%sEmotes", g_dir);
-    CreateDirectoryA(emdir, NULL);
-
+static void em_scan_one_dir(const char *emdir) {
     static const char *const exts[2] = { "*.cvemote", "*.psa" };
+    char pat[MAX_PATH];
     for (int pass = 0; pass < 2; pass++) {
         snprintf(pat, sizeof pat, "%s\\%s", emdir, exts[pass]);
         WIN32_FIND_DATAA fd;
@@ -657,7 +644,6 @@ static void em_scan_dir(void) {
             char *dot = strrchr(stem, '.');
             if (dot) *dot = 0;
             if (!stem[0]) continue;
-            // Skip duplicate id if both .cvemote and .psa exist
             int dup = 0;
             for (int k = 0; k < g_em_clip_n; k++) if (_stricmp(g_em_clips[k].id, stem) == 0) { dup = 1; break; }
             if (dup) continue;
@@ -682,10 +668,32 @@ static void em_scan_dir(void) {
         } while (FindNextFileA(hf, &fd));
         FindClose(hf);
     }
+}
+
+static void em_scan_dir(void) {
+    AcquireSRWLockExclusive(&g_em_lock);
+    memset(g_em_active, 0, sizeof g_em_active);
+    InterlockedExchange(&g_em_active_n, 0);
+    for (int i = 0; i < g_em_clip_n; i++) {
+        free(g_em_clips[i].quats);
+        free(g_em_clips[i].hips_delta);
+    }
+    g_em_clip_n = 0;
+
+    // 1. User custom emotes folder: Win64\plugins\Emotes\ (highest priority)
+    char emdir[MAX_PATH];
+    snprintf(emdir, sizeof emdir, "%sEmotes", g_dir);
+    CreateDirectoryA(emdir, NULL);
+    em_scan_one_dir(emdir);
+
+    // 2. Bundled emotes folder: Win64\ue4ss\Mods\CoopProbe\Emotes\ (auto-synced by ALL installer versions!)
+    char moddir[MAX_PATH];
+    snprintf(moddir, sizeof moddir, "%s..\\ue4ss\\Mods\\CoopProbe\\Emotes", g_dir);
+    em_scan_one_dir(moddir);
 
     if (g_em_clip_n > 1) qsort(g_em_clips, (size_t)g_em_clip_n, sizeof(em_clip_t), em_cmp_clip);
 
-    // Export manifest for Lua F9 menu: id|display|hash24|loop|hasAudio|source
+    // Export manifest for Lua Emotes menu: id|display|hash24|loop|hasAudio|source
     char lp[MAX_PATH + 32];
     snprintf(lp, sizeof lp, "%sCoopNative.emotelist", g_dir);
     FILE *lf = fopen(lp, "w");
@@ -696,7 +704,7 @@ static void em_scan_dir(void) {
         }
         fclose(lf);
     }
-    logf_("emotes: scan complete (%d emote(s) ready in plugins\\Emotes\\)", g_em_clip_n);
+    logf_("emotes: scan complete (%d emote(s) ready)", g_em_clip_n);
     ReleaseSRWLockExclusive(&g_em_lock);
 }
 

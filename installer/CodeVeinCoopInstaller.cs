@@ -92,7 +92,7 @@ namespace CodeVeinCoopInstaller
             };
             var lblSub = new Label
             {
-                Text = "3-Player Co-op  •  F10 Lobby Menu  •  Discord Invites  •  GitHub Auto-Updater",
+                Text = "3-Player Co-op  •  F10 Lobby  •  F7 / LB+Down Emotes  •  Discord Invites",
                 Font = new Font("Segoe UI", 8.8f),
                 ForeColor = TextMuted,
                 Location = new Point(22, 42),
@@ -715,7 +715,7 @@ namespace CodeVeinCoopInstaller
                 SetProgress(100);
                 RefreshInstalledInfo();
                 Log("SUCCESS! Code Vein Seamless Co-op 3P updated to " + verTag + ".");
-                MessageBox.Show("Install / Update complete!\n\nVersion: " + verTag + "\nPress F10 in-game for the Co-op Lobby menu.", "Success", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show("Install / Update complete!\n\nVersion: " + verTag + "\nF10: Co-op Lobby  |  F7 / LB+Down: Fortnite Emotes  |  F8: Unstuck", "Success", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (Exception ex)
             {
@@ -858,6 +858,15 @@ namespace CodeVeinCoopInstaller
             File.Copy(Path.Combine(srcDir, @"plugins\CoopNative.asi"), Path.Combine(dstPlugins, "CoopNative.asi"), true);
             File.Copy(Path.Combine(srcDir, @"plugins\CoopNative.ini"), Path.Combine(dstPlugins, "CoopNative.ini"), true);
             Log("Installed plugins\\CoopNative.asi and CoopNative.ini");
+
+            // Copy custom emotes folder if present in plugins\Emotes
+            string srcEmotes = Path.Combine(srcDir, @"plugins\Emotes");
+            if (Directory.Exists(srcEmotes))
+            {
+                string dstEmotes = Path.Combine(dstPlugins, "Emotes");
+                CopyDirectory(srcEmotes, dstEmotes);
+                Log("Installed plugins\\Emotes");
+            }
 
             // Ensure enabled.txt on all 3 Coop mods and disable ConsoleEnablerMod in mods.txt to prevent F10 collision
             string modsPath = Path.Combine(win64, @"ue4ss\Mods");

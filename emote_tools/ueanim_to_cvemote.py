@@ -302,8 +302,8 @@ def encode_audio_mp3(wav_path: Path, mp3_path: Path):
 if __name__ == "__main__":
     src = Path(r"C:\Users\omnissa\Downloads\Zero\ExportesFN")
     out_dirs = [
-        Path(r"C:\Users\omnissa\.t3\projects\codevein-multiplayerbig\ready_to_install\plugins\Emotes"),
-        Path(r"C:\Users\omnissa\.t3\projects\codevein-multiplayerbig\friends_bundle\plugins\Emotes"),
+        Path(r"C:\Users\omnissa\.t3\projects\codevein-multiplayerbig\ready_to_install\ue4ss\Mods\CoopProbe\Emotes"),
+        Path(r"C:\Users\omnissa\.t3\projects\codevein-multiplayerbig\friends_bundle\ue4ss\Mods\CoopProbe\Emotes"),
     ]
     for d in out_dirs:
         d.mkdir(parents=True, exist_ok=True)
