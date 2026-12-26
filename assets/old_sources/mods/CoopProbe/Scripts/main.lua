@@ -3455,30 +3455,31 @@ local function ioLog(s) if ioLines < 120 then ioLines = ioLines + 1; log("items 
 function itemOwnTick()
     if not iniHas("item_own=1") then return end
     local now = os.clock()
-    if now - ioAt < 2 then return end
+    if now - ioAt < 1.5 then return end
     if not streamSettled(now) or tpfOnAt ~= nil or not worldSettledAfterTravel(now) then return end
     ioAt = now
     local gs = appGS()
     if not valid(gs) or try(function() return gs.Role end) == 3 then
         MP.igWaitAt = nil
+        MP.ioDropCopies, MP.ioDropOwned = nil, nil
         if MP.itemBtnLast and MP.itemBtnLast ~= "itembtn" then MP.itemBtnLast = "itembtn"; vmCmd("itembtn") end
         return
     end
-    if not igGatedSeen then
-        MP.igWaitAt = MP.igWaitAt or now
-        if now - MP.igWaitAt < 6 then return end
-        igGatedSeen = true
-        ioLog("no CoopItemGate received within 6 s -> proceeding so floor items stay pickable")
-    end
+    MP.ioDropCopies = MP.ioDropCopies or {}
+    MP.ioDropOwned = MP.ioDropOwned or {}
     local gps = StaticFindObject("/Script/Engine.Default__GameplayStatics")
-    local level, drops, objs = {}, {}, {}
+    local level, localDrops, repDrops, objs = {}, {}, {}, {}
     for _, it in ipairs(FindAllOf("FieldTriggerItemBase") or {}) do
         local ad = valid(it) and try(function() return it:GetAddress() end)
         if ad then
             objs[ad] = it
-            if not ioCopies[ad] and isPickup(it) then
+            if not ioCopies[ad] and not MP.ioDropOwned[ad] and isPickup(it) then
                 if try(function() return it.bDropItem end) == true then
-                    drops[#drops + 1] = it
+                    if try(function() return it.Role end) == 3 then
+                        localDrops[#localDrops + 1] = it
+                    else
+                        repDrops[#repDrops + 1] = it
+                    end
                 else
                     level[#level + 1] = it
                 end
@@ -3486,6 +3487,70 @@ function itemOwnTick()
         end
     end
     local spawned, hiddenNow, picked, removed, freeN, pickedN, errs = 0, 0, 0, 0, 0, 0, nil
+    local dropCloned = 0
+    local opc = localPC()
+    local owner = valid(opc) and try(function() return opc.Pawn end) or nil
+    -- Immediately hide replicated level items and replicated enemy drops so no guest can ever consume a shared host actor.
+    for _, it in ipairs(level) do
+        if try(function() return it.bHidden end) == false or try(function() return it.State end) ~= 0 then
+            pcall(function() it:SetVisibility(false) end)
+            pcall(function() it:SetState(0) end)
+            pcall(function() it:SetActorEnableCollision(false) end)
+            hiddenNow = hiddenNow + 1
+        end
+    end
+    for _, dr in ipairs(repDrops) do
+        local dad = try(function() return dr:GetAddress() end)
+        if try(function() return dr.bHidden end) == false or try(function() return dr.State end) ~= 0 then
+            pcall(function() dr:SetVisibility(false) end)
+            pcall(function() dr:SetState(0) end)
+            pcall(function() dr:SetActorEnableCollision(false) end)
+            hiddenNow = hiddenNow + 1
+        end
+        if dad and not MP.ioDropCopies[dad] and valid(gps) then
+            local loc = try(function() return dr:K2_GetActorLocation() end)
+            local cls = try(function() return dr:GetClass() end)
+            if loc and valid(cls) then
+                local tf = { Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Translation = { X = loc.X, Y = loc.Y, Z = loc.Z }, Scale3D = { X = 1, Y = 1, Z = 1 } }
+                local ok, c = pcall(function() return gps:BeginDeferredActorSpawnFromClass(dr, cls, tf, 1, owner) end)
+                if ok and valid(c) then
+                    pcall(function() c:SetItemArticle(dr.ItemArticle) end)
+                    pcall(function() c.ItemCount = dr.ItemCount end)
+                    pcall(function() c.Grind = dr.Grind end)
+                    pcall(function() c.DegenerationType = dr.DegenerationType end)
+                    pcall(function() c:SetDropItem(true) end)
+                    pcall(function() gps:FinishSpawningActor(c, tf) end)
+                    pcall(function() c:SetActorEnableCollision(true) end)
+                    pcall(function() c:SetVisibility(true) end)
+                    pcall(function() c:SetState(1) end)
+                    pcall(function() c:ActivateAndUpdateOverlaps() end)
+                    local nad = try(function() return c:GetAddress() end)
+                    if nad then
+                        MP.ioDropCopies[dad] = nad
+                        MP.ioDropOwned[nad] = { at = now, src = dad }
+                        objs[nad] = c
+                        dropCloned = dropCloned + 1
+                    end
+                end
+            end
+        end
+    end
+    -- Clean up drop copies that we already picked up (never destroy our copy just because another player picked up the host drop!)
+    for nad, info in pairs(MP.ioDropOwned) do
+        if not objs[nad] then
+            MP.ioDropOwned[nad] = nil
+            if info.src then MP.ioDropCopies[info.src] = -1 end
+        end
+    end
+    for dad, val in pairs(MP.ioDropCopies) do
+        if val == -1 and not objs[dad] then MP.ioDropCopies[dad] = nil end
+    end
+    if not igGatedSeen then
+        MP.igWaitAt = MP.igWaitAt or now
+        if now - MP.igWaitAt < 3 then return end
+        igGatedSeen = true
+        ioLog("no CoopItemGate received within 3 s -> proceeding so floor items stay pickable")
+    end
     local gatedN = 0
     local present = {}
     for _, it in ipairs(level) do
@@ -3498,12 +3563,6 @@ function itemOwnTick()
         local isPicked = bv == true or (type(iv) == "number" and iv ~= 0) or try(function() return it.bGetItem end) == true
         local gated = igGated[k] == true
         ioSeenAt[k] = ioSeenAt[k] or now
-        if try(function() return it.bHidden end) == false or try(function() return it.State end) ~= 0 then
-            pcall(function() it:SetVisibility(false) end)
-            pcall(function() it:SetState(0) end)
-            pcall(function() it:SetActorEnableCollision(false) end)
-            hiddenNow = hiddenNow + 1
-        end
         local cad = ioByKey[k]
         local copy = cad and objs[cad] or nil
         if cad and not copy then
@@ -3522,13 +3581,11 @@ function itemOwnTick()
             if copy then pcall(function() copy:K2_DestroyActor() end); ioCopies[cad], ioByKey[k] = nil, nil; if gated then removed = removed + 1 end end
         else
             freeN = freeN + 1
-            if not copy and valid(gps) and now - ioSeenAt[k] >= 4 then
+            if not copy and valid(gps) and now - ioSeenAt[k] >= 1.5 then
                 local loc = try(function() return it:K2_GetActorLocation() end)
                 local cls = try(function() return it:GetClass() end)
                 if loc and valid(cls) then
                     local tf = { Rotation = { X = 0, Y = 0, Z = 0, W = 1 }, Translation = { X = loc.X, Y = loc.Y, Z = loc.Z }, Scale3D = { X = 1, Y = 1, Z = 1 } }
-                    local opc = localPC()
-                    local owner = valid(opc) and try(function() return opc.Pawn end) or nil
                     local ok, c = pcall(function() return gps:BeginDeferredActorSpawnFromClass(it, cls, tf, 1, owner) end)
                     if ok and valid(c) then
                         pcall(function() c:SetItemArticle(it.ItemArticle) end)
@@ -3561,9 +3618,8 @@ function itemOwnTick()
             removed = removed + 1
         end
     end
-    -- Keep CoopNative's button-enable list updated for nearby spawned item copies, enemy drops, and climbable ladders
-    local opc = localPC()
-    local me = valid(opc) and try(function() return opc.Pawn end) or nil
+    -- Keep CoopNative's button-enable list updated for nearby local item copies, per-guest enemy drops, and climbable ladders
+    local me = owner
     local pl = valid(me) and try(function() return me:K2_GetActorLocation() end) or nil
     local btnRows = {}
     if pl then
@@ -3575,7 +3631,8 @@ function itemOwnTick()
             if d2 < maxDist * maxDist then btnRows[#btnRows + 1] = { o = o, d2 = d2 } end
         end
         for cad in pairs(ioCopies) do addBtn(objs[cad], 2500) end
-        for _, dr in ipairs(drops) do addBtn(dr, 2500) end
+        for nad in pairs(MP.ioDropOwned) do addBtn(objs[nad], 2500) end
+        for _, dr in ipairs(localDrops) do addBtn(dr, 2500) end
         for _, ld in ipairs(FindAllOf("LadderBase") or {}) do
             if valid(ld) then
                 local isSliding = try(function() return ld:IsSlided() end)
@@ -3599,8 +3656,8 @@ function itemOwnTick()
     local bline = "itembtn" .. (#bparts > 0 and (" " .. table.concat(bparts, " ")) or "")
     if bline ~= MP.itemBtnLast then MP.itemBtnLast = bline; vmCmd(bline) end
     local sum = string.format("%d level items: his save %d picked up, %d not; %d held back by the host's story", #level, pickedN, freeN, gatedN)
-    if spawned > 0 or picked > 0 or removed > 0 or hiddenNow > 0 or errs or sum ~= ioLast then
-        ioLog(sum .. string.format("; own copies: %d spawned, %d removed; level items hidden: %d", spawned, removed, hiddenNow) .. (errs and (" | ERROR " .. errs) or ""))
+    if spawned > 0 or dropCloned > 0 or picked > 0 or removed > 0 or hiddenNow > 0 or errs or sum ~= ioLast then
+        ioLog(sum .. string.format("; own copies: %d spawned, %d drop copies, %d removed; level items hidden: %d", spawned, dropCloned, removed, hiddenNow) .. (errs and (" | ERROR " .. errs) or ""))
     end
     ioLast = sum
 end
@@ -8063,9 +8120,10 @@ function guestRestoreTick()
                 goto grnext
             end
         end
-        if e.staged and not e.movedAt and pa == e.old then
-            -- staged (11-27): his old character waits where it is (held, visible); his move comes after ours
-            if valid(gm) and try(function() return gm.MovementMode end) ~= 5 then
+        if e.staged and not e.movedAt and (pa == e.old or not pa) then
+            -- staged (11-27): his old character waits where it is (held, visible); his move comes after ours.
+            -- If his old character already despawned during a stage/Home Base transition (pa == nil), still run the move so he is never stranded!
+            if pa and valid(gm) and try(function() return gm.MovementMode end) ~= 5 then
                 pcall(function() gm:StopMovementImmediately() end); pcall(function() gm:SetMovementMode(5, 0) end)
                 if not e.oldHeld then e.oldHeld = true; e.oldObj = p; log("guest restore: his old character " .. name(p) .. " held where it is until his move") end
             end
@@ -11300,6 +11358,13 @@ local function guestRestRequest()
     local f = io.open(RESTREQ, "r"); if not f then return end
     f:close(); os.remove(RESTREQ)
     local okc, comp = pcall(writeMyComponent)
+    local pc = localPC()
+    local mine = valid(pc) and try(function() return pc.Pawn end) or nil
+    local myAddr = valid(mine) and try(function() return mine:GetAddress() end) or nil
+    if myAddr then
+        vmCmd(string.format("guestlvlmenu %X", myAddr))
+        MP.guestLvlSentAt = os.clock()
+    end
     -- item 6b (2026-10-30): ask the host for an enemy reset (its CoopNative takes Server_AddExp(-2601) as "the guest rested")
     if okc and valid(comp) then
         local oks = pcall(function() comp:Server_AddExp(-2601) end)
@@ -11311,8 +11376,6 @@ local function guestRestRequest()
     guestMenuOpenAt = opened and os.clock() or nil
     if opened then menuClosedAt = nil end
     if opened then pcall(fsToHost, 15, 1) end
-    local pc = localPC()
-    local mine = valid(pc) and try(function() return pc.Pawn end) or nil
     local helper = StaticFindObject("/Script/Extensions.Default__CharacterHelper")
     if valid(mine) then
         local before = try(function() return helper:GetHealth(mine) end)
@@ -11357,6 +11420,10 @@ function guestRestKeepFull()
     grFullAt = now
     local mine = try(function() return localPC().Pawn end)
     if not valid(mine) then return end
+    if now - (MP.guestLvlSentAt or -1000) >= 2 then
+        local myAddr = try(function() return mine:GetAddress() end)
+        if myAddr then vmCmd(string.format("guestlvlmenu %X", myAddr)); MP.guestLvlSentAt = now end
+    end
     local helper = StaticFindObject("/Script/Extensions.Default__CharacterHelper")
     local hp, hmax = try(function() return helper:GetHealth(mine) end), try(function() return helper:GetMaxHealth(mine) end)
     local ic, imax = try(function() return helper:GetIchor(mine, false) end), try(function() return helper:GetMaxIchor(mine) end)
@@ -11419,6 +11486,7 @@ local function resyncAfterMenu()
     menuClosedAt = nil
     menuWatch = false
     guestMenuOpenAt = nil
+    vmCmd("guestlvlmenu 0")
     pcall(fsToHost, 15, 0)
     -- 11-06 22:21: the host's game had crashed, he was back in his own world and this resync still ran: the game's join-time sender never returned (realloc fatal error).
     -- Only with a host: the game state has role 1 on a guest and 3 when he is alone.
@@ -14197,10 +14265,11 @@ function chestSyncGuest()
     end
     chestIn = {}
 end
--- Cutscene sync trace (2026-11-05, log only): CoopNative samples the scenario manager's ready flags, it only needs the address.
+-- Cutscene sync / arrival gate: CoopNative reads the scenario manager's ready flags (+0x20C / +0x20D) for arr_guest_ready() and arr_ready_restore().
+-- Must run whenever arrival_sync=1, story_scene_share=1, or scene_trace=1 (not only diagnostic scene_trace=1!).
 sceneMgrAt, sceneMgrSent = -1000, nil
 function sceneMgrSend()
-    if not iniHas("scene_trace=1") or os.clock() - sceneMgrAt < 5 then return end
+    if not (iniHas("arrival_sync=1") or iniHas("story_scene_share=1") or iniHas("scene_trace=1")) or os.clock() - sceneMgrAt < 5 then return end
     sceneMgrAt = os.clock()
     local m = FindFirstOf("ScenarioManager")
     local ad = valid(m) and try(function() return m:GetAddress() end)
@@ -14209,6 +14278,32 @@ function sceneMgrSend()
     local c = io.open(WIN64 .. "\\plugins\\CoopNative.cmd", "a")
     if c then c:write(string.format("scenmgr %X\n", ad)); c:close() end
     log(string.format("scene flags: manager %X %s", ad, name(m)))
+end
+-- Guest full solo Regeneration unlock on initial arrival (when guest joins host world or gets a brand-new pawn after travel):
+-- calls ResetRegenerationUsageCount once per new guest pawn so CoopNative's ItemResetRegen hook grants full solo charges.
+function MP.guestJoinRegenTick()
+    local now = os.clock()
+    if now - (MP.guestRegenAt or -1000) < 2 then return end
+    MP.guestRegenAt = now
+    local gs = appGS()
+    if not valid(gs) or try(function() return gs.Role end) == 3 then
+        MP.guestRegenPawn = nil
+        return
+    end
+    local pc = localPC()
+    local mine = valid(pc) and try(function() return pc.Pawn end) or nil
+    if not valid(mine) or not name(mine):find("BP_Player_C", 1, true) then return end
+    local ad = try(function() return mine:GetAddress() end)
+    if not ad or ad == MP.guestRegenPawn then return end
+    MP.guestRegenPawn = ad
+    pcall(writeMyComponent)
+    local helper = StaticFindObject("/Script/Extensions.Default__CharacterHelper")
+    if valid(helper) then
+        local r0 = try(function() return helper:GetRegenerationUsageCount(mine) end)
+        local okr = pcall(function() helper:ResetRegenerationUsageCount(mine) end)
+        local r1 = try(function() return helper:GetRegenerationUsageCount(mine) end)
+        log(string.format("guest heal: full solo Regeneration unlocked on %s (%s -> %s, ok=%s)", name(mine), tostring(r0), tostring(r1), tostring(okr)))
+    end
 end
 -- Co-op version on the title screen (owner 2026-11-03: to see that both PCs run the same kit). The game's version text on the
 -- title gets "  /  seamless co-op <kit>" appended (plugins\\CoopKitVersion.txt).
@@ -16107,6 +16202,7 @@ coopLoopGT(200, function()
         if not coopLoading then pcall(itemMirrorGuestTick) end
         if not coopLoading then pcall(itemOwnTick) end
         if not coopLoading then pcall(mapOwnTick) end
+        if not coopLoading then pcall(MP.guestJoinRegenTick) end
         pcall(vestigeRelayGuestTick)
         pcall(vmemTick)
         pcall(restUiTick)

@@ -65,7 +65,11 @@ static int from_menu(void *stack) {
 // per level (harmless), the host's CoopNative counts those from a component that is not its own and runs 0x14099C350 with the player
 // lookup redirected to the guest's pawn (first address in CoopNative.protect) for the duration of the call, on the game thread.
 #define ADDR_GET_PLAYER_CHAR 0x141DF4530ULL
+#define ADDR_CAN_LEVEL_UP 0x140979910ULL
 #define ADDR_LEVEL_UP 0x14099C350ULL
+#define ADDR_SYNC_REGEN_HOST 0x140632EF0ULL
+#define ADDR_ITEM_BEGIN_COOP 0x1405A5EF0ULL
+#define ADDR_ITEM_RESET_REGEN 0x1405AD680ULL
 #define ADDR_EXEC_SERVER_ADDEXP 0x140ADA400ULL
 #define ADDR_EXEC_OTHER_PLAYER_NUM 0x140A04E10ULL   // AppOnlineWrapper::GetOnlineOtherPlayerNum exec thunk
 #define ADDR_EXEC_IS_CREATE_SESSION 0x140A053D0ULL  // AppSessionManager::IsCreateSession exec thunk
@@ -74,10 +78,72 @@ static int from_menu(void *stack) {
 #define ADDR_EXEC_FLOW_DIAGRAM 0x140A448E0ULL   // BossAreaBase::MulticastExecuteFlowDiagramWithCallback(EBossAreaFlowDiagramType) thunk   // BossAreaBase::MulticastFinishBossBattle(bool bWithDisconnect) exec thunk
 typedef void *(*getplayerchar_fn)(void *ctx, int index);
 typedef uint8_t (*levelup_fn)(void *ctx, int uplevel);
+typedef void (*void1_fn)(void *obj);
 static getplayerchar_fn g_orig_get_player_char;
+static levelup_fn g_orig_can_level_up;
 static levelup_fn g_orig_level_up;
+static void1_fn g_orig_sync_regen_host;
+static void1_fn g_orig_item_begin_coop;
+static void1_fn g_orig_item_reset_regen;
 static volatile uintptr_t g_override_player;
 static volatile DWORD g_override_tid;
+static volatile uintptr_t g_guest_lvl_pawn;
+static volatile ULONGLONG g_guest_lvl_at;
+static volatile LONG g_guest_full_heal = 1;
+static int obj_alive(uintptr_t o);
+static int coop_fresh(void);
+static volatile LONG g_coop_host;
+static volatile uintptr_t g_host_pc;
+static int guest_lvl_active(void) {
+    uintptr_t p = g_guest_lvl_pawn;
+    ULONGLONG at = g_guest_lvl_at;
+    return p && !g_host_pc && !g_coop_host && coop_fresh() && at && GetTickCount64() - at < 15000 && obj_alive(p);
+}
+static void detour_sync_regen_host(void *hcomp) {
+    if (g_guest_full_heal && !g_host_pc && !g_coop_host) {
+        static ULONGLONG last_log;
+        ULONGLONG now = GetTickCount64();
+        if (now - last_log > 10000) {
+            last_log = now;
+            logf_("guest heal: keeping guest's own Regeneration count and heal strength (skipped host sync on 0x%llX)",
+                  (unsigned long long)(uintptr_t)hcomp);
+        }
+        return;
+    }
+    g_orig_sync_regen_host(hcomp);
+}
+static void detour_item_begin_coop(void *ic) {
+    g_orig_item_begin_coop(ic);
+    if (g_guest_full_heal && ic && readable((uintptr_t)ic + 0x3B0, 12)) {
+        *(uint8_t *)((uintptr_t)ic + 0x3B8) = 0;   // unlock co-op Regeneration cap so ResetRegenerationUsageCount refills to full
+        int full_max = *(int *)((uintptr_t)ic + 0x3B4);
+        if (full_max > 0 && full_max <= 30) {
+            *(int *)((uintptr_t)ic + 0x3B0) = full_max;
+            ((void (*)(void *, int))0x14059A4C0ULL)(ic, full_max);
+            logf_("guest heal: OnBeginCoop unlocked full solo Regeneration (%d charges) on 0x%llX",
+                  full_max, (unsigned long long)(uintptr_t)ic);
+        }
+    }
+}
+static void detour_item_reset_regen(void *ic) {
+    if (g_guest_full_heal && ic && readable((uintptr_t)ic + 0x3B8, 1)) {
+        *(uint8_t *)((uintptr_t)ic + 0x3B8) = 0;
+    }
+    g_orig_item_reset_regen(ic);
+    if (g_guest_full_heal && ic && readable((uintptr_t)ic + 0xE8, 8)) {
+        void *owner = *(void **)((uintptr_t)ic + 0xE8);
+        if (owner && readable((uintptr_t)owner, 8)) {
+            int full_max = ((int (*)(void *))0x1404EEBD0ULL)(owner);
+            if (full_max > 0 && full_max <= 30) {
+                if (readable((uintptr_t)ic + 0x3B0, 8)) {
+                    *(int *)((uintptr_t)ic + 0x3B0) = full_max;
+                    *(int *)((uintptr_t)ic + 0x3B4) = full_max;
+                }
+                ((void (*)(void *, int))0x14059A4C0ULL)(ic, full_max);
+            }
+        }
+    }
+}
 static volatile uintptr_t g_levelup_ctx, g_levelup_pawn;
 static volatile LONG g_levelup_n, g_levelup_pending;
 #define LEVELUP_Q_MAX 8
@@ -250,6 +316,7 @@ static void *detour_get_player_controller(void *ctx, int index) {
 }
 static void *detour_get_player_char(void *ctx, int index) {
     if (g_override_player && index == 0 && GetCurrentThreadId() == g_override_tid) return (void *)g_override_player;
+    if (index == 0 && guest_lvl_active()) return (void *)g_guest_lvl_pawn;
     void *r = g_orig_get_player_char(ctx, index);
     // 10-30 09:42: replacing the character by the host pawn from tpinfo returned a destroyed pawn (tpinfo lags behind the
     // cutscene's respawns) and crashed the host; the controller check showed index 0 is the host anyway -> no character check
@@ -293,6 +360,7 @@ static volatile uintptr_t g_force_in_charge;
 static volatile DWORD g_force_tid;
 static uint8_t detour_in_charge(void *owner) {
     if (g_force_in_charge && (uintptr_t)owner == g_force_in_charge && GetCurrentThreadId() == g_force_tid) return 1;
+    if (guest_lvl_active() && (uintptr_t)owner == g_guest_lvl_pawn) return 1;
     return g_orig_in_charge(owner);
 }
 static void run_levelup_one(uintptr_t ctx, uintptr_t pawn, LONG n, int info_slot) {
@@ -2489,11 +2557,13 @@ static uint8_t detour_multiplay(void *ctx) {
         static ULONGLONG start, lastp; static int gaveup;
         ULONGLONG now = GetTickCount64();
         static int ext;
-        if (now - lastp > 3000) { start = now; gaveup = 0; ext = 0; logf_("scene start: waiting for the other player (game's own sync, 10 s at most)"); }
+        int is_sp = g_special_poly_at && now - g_special_poly_at < 15000;
+        ULONGLONG max_wait = is_sp ? 2000 : 10000;
+        if (now - lastp > 3000) { start = now; gaveup = 0; ext = 0; logf_("scene start: waiting for the other player (game's own sync, %llu s at most)", (unsigned long long)(max_wait / 1000)); }
         lastp = now;
-        if (now - start < 10000) return r;
+        if (now - start < max_wait) return r;
         ULONGLONG ob = g_other_busy_at;
-        if (ob && now - ob < 4000 && now - start < 120000) {
+        if (!is_sp && ob && now - ob < 4000 && now - start < 120000) {
             if (!ext) {
                 ext = 1;
                 logf_("scene start: the other player is still in the blood-code scene -> waiting on (up to 2 minutes, while his reports come)");
@@ -3486,6 +3556,9 @@ static void run_command(char *buf) {
         logf_("hb: Home Base trip started by the host");
     } else if (sscanf(buf, "talkfn %llx", &a) == 1) {
         if (a && readable((uintptr_t)a + 0x18, 4)) { g_talk_name = *(int *)((uintptr_t)a + 0x18); logf_("talk: ProcessInputButtonEvent 0x%llX, name index %ld", a, g_talk_name); }
+    } else if (sscanf(buf, "guestlvlmenu %llx", &a) == 1) {
+        g_guest_lvl_pawn = (uintptr_t)a;
+        g_guest_lvl_at = a ? GetTickCount64() : 0;
     } else if (sscanf(buf, "scenmgr %llx", &a) == 1) {
         if (g_scen_mgr != (uintptr_t)a) logf_("scene flags: scenario manager 0x%llX", a);
         g_scen_mgr = (uintptr_t)a;
@@ -3506,6 +3579,7 @@ static void run_command(char *buf) {
             logf_("co-op flag: %s", on ? (host ? "we host, guests here" : "we are a guest") : "alone");
         if (!on) {
             g_coop_since = 0; InterlockedExchange(&g_arrival_shown, 0); g_rsmem_at = 0;
+            g_guest_lvl_pawn = 0; g_guest_lvl_at = 0;
             char wp[MAX_PATH + 32]; snprintf(wp, sizeof wp, "%sCoopNative.waiting", g_dir); DeleteFileA(wp);
         }
         else {
@@ -5273,6 +5347,14 @@ static void arr_ready_restore(uintptr_t self, ULONGLONG now, int host) {
     InterlockedExchange(&g_ready_restoring, 0);
 }
 static void detour_rnotify(void *comp, uint8_t own) {
+    // Deduplicate rapid 60 Hz ServerSetReadyToPlay/MulticastSetReadyToPlay retries (e.g. during PlaySpecialPoly / boss outro)
+    // which otherwise blast 600+ reliable RPCs in 10 s and overflow UE4's reliable bunch buffer, kicking/crashing guests.
+    static uintptr_t last_comp;
+    static uint8_t last_own = 0xFF;
+    static ULONGLONG last_at;
+    ULONGLONG now = GetTickCount64();
+    if ((uintptr_t)comp == last_comp && own == last_own && now - last_at < 500) return;
+    last_comp = (uintptr_t)comp; last_own = own; last_at = now;
     if (InterlockedIncrement(&g_ready_logs) <= 400) logf_("HANDSHAKE ready sent through the scenario player component 0x%llX: %s", (unsigned long long)(uintptr_t)comp, own ? "own" : "partner");
     g_orig_rnotify(comp, own);
 }
@@ -5911,6 +5993,42 @@ static void detour_server_addexp(void *ctx, void *stack, void *result) {
     }
     g_orig_server_addexp(ctx, stack, result);
 }
+static uintptr_t guest_own_pawn_for(uintptr_t comp) {
+    if (comp && readable(comp + 0x20, 8)) {
+        uintptr_t own = *(uintptr_t *)(comp + 0x20);
+        if (own && readable(own, 8)) return own;
+    }
+    if (g_guest_lvl_pawn && readable(g_guest_lvl_pawn, 8)) return g_guest_lvl_pawn;
+    return first_protected();
+}
+static uint8_t detour_can_level_up(void *ctx, int uplevel) {
+    if (g_guest_rest && !g_override_player && !g_host_pc && !g_coop_host && coop_fresh()) {
+        char buf[32];
+        uintptr_t comp = read_small_file("CoopNative.mycomp", buf, sizeof buf) ? (uintptr_t)strtoull(buf, NULL, 16) : 0;
+        if (comp && readable(comp, 8)) {
+            void *ifcls = ((void *(*)(void))0x140AD6680ULL)();
+            uintptr_t iface = (uintptr_t)((getiface_fn)0x140EBF6A0ULL)((void *)comp, ifcls);
+            if (iface && readable(iface, 8)) {
+                uintptr_t me = guest_own_pawn_for(comp);
+                g_force_tid = GetCurrentThreadId(); g_force_in_charge = me;
+                uint8_t r = g_orig_level_check ? g_orig_level_check((void *)iface, uplevel)
+                                               : ((lvlcheck_fn)ADDR_LEVEL_CHECK)((void *)iface, uplevel);
+                g_force_in_charge = 0;
+                return r;
+            }
+        }
+        uintptr_t me = g_guest_lvl_pawn ? g_guest_lvl_pawn : first_protected();
+        if (me) {
+            g_override_tid = GetCurrentThreadId(); g_override_player = me;
+            g_force_tid = GetCurrentThreadId(); g_force_in_charge = me;
+            uint8_t r = g_orig_can_level_up(ctx, uplevel);
+            g_force_in_charge = 0;
+            g_override_player = 0;
+            return r;
+        }
+    }
+    return g_orig_can_level_up(ctx, uplevel);
+}
 static uint8_t detour_level_up(void *ctx, int uplevel) {
     // Session 8: the guest owns his level and haze (the host copy mirrors him; host-side level-ups do not stick, and his haze went up
     // when the host sent Server_AddExp). His own level-up "succeeded" but his level never moved: on his PC 0x141DF4530(ctx, 0) seems
@@ -5924,14 +6042,14 @@ static uint8_t detour_level_up(void *ctx, int uplevel) {
     // runs the real level-up on his copy (run_levelup below).
     // update 46: the host-side direct level-up did not move his level either (the host's getter derives it too). Now: the direct
     // call on his own component again, with 0x140456A00 forced true for his pawn during the call (see detour_in_charge).
-    if (g_guest_rest && !g_override_player) {
+    if (g_guest_rest && !g_override_player && !g_host_pc && !g_coop_host && coop_fresh()) {
         char buf[32];
         uintptr_t comp = read_small_file("CoopNative.mycomp", buf, sizeof buf) ? (uintptr_t)strtoull(buf, NULL, 16) : 0;
         if (comp && readable(comp, 8)) {
             void *ifcls = ((void *(*)(void))0x140AD6680ULL)();
             uintptr_t iface = (uintptr_t)((getiface_fn)0x140EBF6A0ULL)((void *)comp, ifcls);
             if (iface && readable(iface, 8)) {
-                uintptr_t me = first_protected();
+                uintptr_t me = guest_own_pawn_for(comp);
                 g_force_tid = GetCurrentThreadId(); g_force_in_charge = me;
                 uint8_t r = ((uint8_t (*)(void *, int))0x1405A2E20ULL)((void *)iface, uplevel);
                 g_force_in_charge = 0;
@@ -5951,11 +6069,13 @@ static uint8_t detour_level_up(void *ctx, int uplevel) {
             }
         }
     }
-    if (g_guest_rest && !g_override_player) {
-        uintptr_t me = first_protected();
+    if (g_guest_rest && !g_override_player && !g_host_pc && !g_coop_host && coop_fresh()) {
+        uintptr_t me = g_guest_lvl_pawn ? g_guest_lvl_pawn : first_protected();
         if (me) {
             g_override_tid = GetCurrentThreadId(); g_override_player = me;
+            g_force_tid = GetCurrentThreadId(); g_force_in_charge = me;
             uint8_t r = g_orig_level_up(ctx, uplevel);
+            g_force_in_charge = 0;
             g_override_player = 0;
             logf_("LevelUpPlayer(+%d) on the guest, redirected to his own pawn 0x%llX -> %u", uplevel, (unsigned long long)me, r);
             char path[MAX_PATH];   // let CoopProbe measure his component level over the next seconds
@@ -8398,8 +8518,16 @@ static DWORD WINAPI worker(LPVOID unused) {
             "\xE9\x2B\xCE\xE3\x0C\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC", (void *)detour_get_player_controller, (void **)&g_orig_get_player_controller);
     install("GetPlayerCharacter", ADDR_GET_PLAYER_CHAR,
             "\xE9\x8B\xD1\xE3\x0C\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC", (void *)detour_get_player_char, (void **)&g_orig_get_player_char);
+    install("CanLevelUp", ADDR_CAN_LEVEL_UP,
+            "\xE9\x2B\x11\x84\x06\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC", (void *)detour_can_level_up, (void **)&g_orig_can_level_up);
     install("LevelUp", ADDR_LEVEL_UP,
             "\xE9\xBB\xF0\x90\x06\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC", (void *)detour_level_up, (void **)&g_orig_level_up);
+    install("SyncRegenWithHost", ADDR_SYNC_REGEN_HOST,
+            "\xE9\x9B\x76\x12\x06\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC", (void *)detour_sync_regen_host, (void **)&g_orig_sync_regen_host);
+    install("ItemOnBeginCoop", ADDR_ITEM_BEGIN_COOP,
+            "\xE9\x6B\x9E\xD8\x05\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC", (void *)detour_item_begin_coop, (void **)&g_orig_item_begin_coop);
+    install("ItemResetRegen", ADDR_ITEM_RESET_REGEN,
+            "\xE9\x7B\xEC\xD8\x05\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC", (void *)detour_item_reset_regen, (void **)&g_orig_item_reset_regen);
     install("GetOnlineOtherPlayerNum", ADDR_EXEC_OTHER_PLAYER_NUM,
             "\xE9\xCB\x52\xCB\x06\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC\xCC", (void *)detour_other_player_num, (void **)&g_orig_other_player_num);
     install("IsCreateSession", ADDR_EXEC_IS_CREATE_SESSION,
@@ -8558,7 +8686,11 @@ static DWORD WINAPI worker(LPVOID unused) {
             // (11-28 07:37 host crash in the loading thread 10 ms after a v6 reset at its Home Base cutscene end: its new character was in
             // its normal setup, count 1, not stuck) the "hbnpc" window arms v6 on the guest only (the host keeps g_hb_at, the menu trip),
             // and the stuck state must hold 5 s in a row before a reset
-            ULONGLONG hbn = g_host_pc ? 0 : g_hb_npc_at;
+            // On a host in 3-player, the 20 replicated Home Base seat cameras can also deadlock after a boss/story trip
+            // (g_hb_npc_at) waiting for multiple guests' reports. Only arm on host when >= 5 holders are stuck for 8+ s
+            // (never on a single player character in normal setup, count == 1).
+            int host_mass_stuck = g_host_pc && *(volatile int *)0x14413C404ULL >= 5 && *(volatile int *)0x14413C40CULL >= 5;
+            ULONGLONG hbn = (!g_host_pc || host_mass_stuck) ? g_hb_npc_at : 0;
             ULONGLONG hb = g_hb_at > hbn ? g_hb_at : hbn;
             if (v6_for != hb) { v6_for = hb; v6_n = 0; }
             static ULONGLONG v6_stuck_since;
@@ -8569,7 +8701,8 @@ static DWORD WINAPI worker(LPVOID unused) {
             // (11-28 07:51 guest UE4SS crash 0.8 s after his new character came, with CoopProbe searching every character every 2 s for
             // this list) the list is asked for once, when a reset is due: CoopNative.wantholders, CoopProbe writes it at its next tick
             static ULONGLONG v6_asked;
-            int v6_due = hb && now6 - hb > 12000 && now6 - hb < 75000 && now6 - v6_last > 2000 && v6_n < 8 && v6_stuck && now6 - v6_stuck_since >= 5000;
+            ULONGLONG need_ms = (g_host_pc && hb == g_hb_npc_at) ? 8000 : 5000;
+            int v6_due = hb && now6 - hb > 12000 && now6 - hb < 75000 && now6 - v6_last > 2000 && v6_n < 8 && v6_stuck && now6 - v6_stuck_since >= need_ms;
             if (v6_due && (!v6_asked || now6 - v6_asked > 10000)) {
                 v6_asked = now6;
                 char wq[MAX_PATH + 32]; snprintf(wq, sizeof wq, "%sCoopNative.wantholders", g_dir);
