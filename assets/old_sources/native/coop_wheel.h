@@ -1,9 +1,9 @@
-// coop_wheel.h — Fortnite-style 60 FPS Radial Emote Wheel Overlay (Hold -> Aim -> Release -> Dance!)
-// Renders via Win32 WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE + GDI+ flat C API.
+// coop_wheel.h — Minimalistic Code Vein Radial Emote Wheel Overlay (Hold -> Aim -> Release -> Dance!)
+// Resolution-scaled (1080p / 1440p / 4K) matte-black, warm-beige & crisp-white GDI+ layered window.
 // Zero focus steal, zero game pause, zero UE4 dialog collisions. Works on both Gamepad and Mouse/Keyboard!
 #pragma once
 
-#define EMW_SIZE 580
+#define EMW_BASE_SIZE 700
 #define EMW_SLOTS 8
 #define EMW_PI 3.14159265358979323846f
 
@@ -106,6 +106,35 @@ static int gp_init(void) {
     return 1;
 }
 
+// Shared DPI/resolution scale helper across all overlays (1.0 at 1080p, 1.333 at 1440p, 2.0 at 4K)
+static float cv_ui_scale(const RECT *gr) {
+    int h = gr ? (gr->bottom - gr->top) : 1080;
+    if (h < 600) h = 1080;
+    float s = (float)h / 1080.0f;
+    if (s < 0.85f) s = 0.85f;
+    if (s > 2.25f) s = 2.25f;
+    return s;
+}
+
+static HBITMAP cv_ui_make_dib(HDC memdc, int w, int h, HGDIOBJ *oldbm, HBITMAP prev_bm) {
+    if (prev_bm) {
+        SelectObject(memdc, *oldbm);
+        DeleteObject(prev_bm);
+    }
+    BITMAPINFO bi;
+    memset(&bi, 0, sizeof bi);
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void *bits = NULL;
+    HBITMAP hbm = CreateDIBSection(memdc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    *oldbm = SelectObject(memdc, hbm);
+    return hbm;
+}
+
 // Shared wheel state updated by uk_thread and rendered by em_wheel_thread
 static volatile LONG g_emw_open = 0;         // 1 while wheel is visible
 static volatile LONG g_emw_mode = 0;         // 0 = keyboard/mouse, 1 = gamepad
@@ -152,15 +181,14 @@ static void emw_to_wide(const char *s, WCHAR *out, int cap) {
     }
 }
 
-// Draw the Fortnite-style 8-slice radial wheel into a 32-bit premultiplied BGRA HDC
-static void emw_render(HDC memdc) {
+// Draw the Minimalistic Code Vein Beige/White/Black 8-slice radial wheel (scaled by s)
+static void emw_render(HDC memdc, int sz_px, float s) {
     void *g = NULL;
     if (g_gp.FromHDC(memdc, &g) != 0 || !g) return;
     g_gp.SetSmooth(g, 4);     // SmoothingModeAntiAlias
     g_gp.SetTextHint(g, 4);   // TextRenderingHintAntiAliasGridFit
     g_gp.Clear(g, 0x00000000u);
 
-    // Snapshot emote list & wheel state
     int page = (int)g_emw_page;
     int sel = (int)g_emw_sel;
     int mode = (int)g_emw_mode;
@@ -168,10 +196,8 @@ static void emw_render(HDC memdc) {
     float aim_ang = g_emw_angle;
 
     char names[EMW_SLOTS][96];
-    int has_aud[EMW_SLOTS];
     int total_emotes = 0, total_pages = 1;
     memset(names, 0, sizeof names);
-    memset(has_aud, 0, sizeof has_aud);
 
     AcquireSRWLockShared(&g_em_lock);
     total_emotes = g_em_clip_n;
@@ -181,51 +207,41 @@ static void emw_render(HDC memdc) {
     if (page >= total_pages) page = total_pages - 1;
     int start = page * EMW_SLOTS;
     for (int i = 0; i < EMW_SLOTS; i++) {
-        if (start + i < total_emotes) {
-            snprintf(names[i], sizeof names[i], "%s", g_em_clips[start + i].display);
-            has_aud[i] = g_em_clips[start + i].audio[0] ? 1 : 0;
-        }
+        if (start + i < total_emotes) snprintf(names[i], sizeof names[i], "%s", g_em_clips[start + i].display);
     }
     ReleaseSRWLockShared(&g_em_lock);
 
-    const float cx = EMW_SIZE * 0.5f;
-    const float cy = EMW_SIZE * 0.5f;
-    const float r_out = 248.0f;
-    const float r_pop = 264.0f;
-    const float r_in  = 96.0f;
-    const float sweep = 360.0f / EMW_SLOTS; // 45 deg per slice
+    const float cx = (float)sz_px * 0.5f;
+    const float cy = (float)sz_px * 0.5f;
+    const float r_out = 304.0f * s;
+    const float r_pop = 322.0f * s;
+    const float r_in  = 118.0f * s;
+    const float sweep = 360.0f / EMW_SLOTS;
 
+    // UnitPixel = 2 -> explicit, resolution-scaled readable pixel fonts
     void *ff = NULL, *f_slot = NULL, *f_slot_sel = NULL, *f_num = NULL, *f_hub = NULL, *f_sub = NULL, *sf = NULL;
     if (g_gp.CreateFF(L"Segoe UI", NULL, &ff) != 0) g_gp.CreateFF(L"Arial", NULL, &ff);
     if (ff) {
-        g_gp.CreateFont(ff, 12.5f, 1, 2, &f_slot);     // Bold, UnitPixel/Point (2 = UnitPoint)
-        g_gp.CreateFont(ff, 13.5f, 1, 2, &f_slot_sel);
-        g_gp.CreateFont(ff, 9.0f,  1, 2, &f_num);
-        g_gp.CreateFont(ff, 13.5f, 1, 2, &f_hub);
-        g_gp.CreateFont(ff, 8.5f,  0, 2, &f_sub);
+        g_gp.CreateFont(ff, 19.0f * s, 1, 2, &f_slot);
+        g_gp.CreateFont(ff, 21.0f * s, 1, 2, &f_slot_sel);
+        g_gp.CreateFont(ff, 14.0f * s, 1, 2, &f_num);
+        g_gp.CreateFont(ff, 23.0f * s, 1, 2, &f_hub);
+        g_gp.CreateFont(ff, 13.5f * s, 0, 2, &f_sub);
     }
     g_gp.CreateSF(0, 0, &sf);
-    if (sf) { g_gp.SetSFAlign(sf, 1); g_gp.SetSFLineAlign(sf, 1); } // Center / Center
+    if (sf) { g_gp.SetSFAlign(sf, 1); g_gp.SetSFLineAlign(sf, 1); }
 
-    // Soft outer backdrop ring
-    void *br_shadow = NULL;
-    g_gp.CreateBrush(0x70060912u, &br_shadow);
-    if (br_shadow) {
-        g_gp.FillEll(g, br_shadow, cx - (r_out + 10), cy - (r_out + 10), (r_out + 10) * 2, (r_out + 10) * 2);
-        g_gp.DelBrush(br_shadow);
-    }
-
-    // Draw 8 radial slices (slot 0 centered at -90 deg = 12 o'clock)
+    // Minimalistic Code Vein Palette: Matte Black, Warm Beige, Crisp White (zero red/blue, zero icons)
     void *br_slice = NULL, *br_empty = NULL, *br_sel = NULL;
     void *pen_div = NULL, *pen_rim = NULL, *pen_sel_rim = NULL;
-    g_gp.CreateBrush(0xDC111728u, &br_slice);    // Deep Fortnite obsidian-navy
-    g_gp.CreateBrush(0x980C101Cu, &br_empty);    // Dim empty slot
-    g_gp.CreateBrush(0xEB1596F5u, &br_sel);      // Vibrant Fortnite electric cyan-blue highlight!
-    g_gp.CreatePen(0x905882B0u, 2.0f, 2, &pen_div);
-    g_gp.CreatePen(0xAA3A5880u, 2.5f, 2, &pen_rim);
-    g_gp.CreatePen(0xFF9AF4FFu, 4.5f, 2, &pen_sel_rim);
+    g_gp.CreateBrush(0xDE0A0A0Bu, &br_slice);
+    g_gp.CreateBrush(0x96070708u, &br_empty);
+    g_gp.CreateBrush(0xEED8CBB4u, &br_sel);      // Warm Code Vein Beige illuminated slice
+    g_gp.CreatePen(0x70968A76u, 1.4f * s, 2, &pen_div);
+    g_gp.CreatePen(0xA8C8B99Eu, 2.0f * s, 2, &pen_rim);
+    g_gp.CreatePen(0xFFF6F2EAu, 3.0f * s, 2, &pen_sel_rim);
 
-    // Non-selected slices first
+    // Non-selected slices
     for (int i = 0; i < EMW_SLOTS; i++) {
         if (i == sel && names[i][0]) continue;
         float a0 = -90.0f - sweep * 0.5f + i * sweep;
@@ -235,7 +251,7 @@ static void emw_render(HDC memdc) {
     }
     if (pen_rim) g_gp.DrawEll(g, pen_rim, cx - r_out, cy - r_out, r_out * 2, r_out * 2);
 
-    // Popped selected slice on top!
+    // Highlighted slice (pops cleanly in warm beige)
     if (sel >= 0 && sel < EMW_SLOTS && names[sel][0]) {
         float a0 = -90.0f - sweep * 0.5f + sel * sweep;
         if (br_sel) g_gp.FillPie(g, br_sel, cx - r_pop, cy - r_pop, r_pop * 2, r_pop * 2, a0, sweep);
@@ -252,95 +268,79 @@ static void emw_render(HDC memdc) {
     if (pen_rim) g_gp.DelPen(pen_rim);
     if (pen_sel_rim) g_gp.DelPen(pen_sel_rim);
 
-    // Slice labels (Emote name + music note + slot number)
-    void *br_txt = NULL, *br_txt_sel = NULL, *br_txt_dim = NULL, *br_gold = NULL;
-    g_gp.CreateBrush(0xF0E6EEFFu, &br_txt);
-    g_gp.CreateBrush(0xFFFFFFFFu, &br_txt_sel);
-    g_gp.CreateBrush(0x708090AAu, &br_txt_dim);
-    g_gp.CreateBrush(0xFFFFD84Du, &br_gold);
+    // Slice labels (no icons — pure clean typography)
+    void *br_white = NULL, *br_ink = NULL, *br_beige = NULL, *br_dim = NULL;
+    g_gp.CreateBrush(0xFFF4EFE6u, &br_white);
+    g_gp.CreateBrush(0xFF0A0A0Bu, &br_ink);
+    g_gp.CreateBrush(0xFFD8CBB4u, &br_beige);
+    g_gp.CreateBrush(0x889C9282u, &br_dim);
 
     for (int i = 0; i < EMW_SLOTS; i++) {
         float mid_deg = -90.0f + i * sweep;
         float mid_rad = mid_deg * EMW_PI / 180.0f;
         int is_sel = (i == sel && names[i][0]);
-        float r_lbl = is_sel ? 182.0f : 174.0f;
+        float r_lbl = (is_sel ? 226.0f : 214.0f) * s;
         float lx = cx + cosf(mid_rad) * r_lbl;
         float ly = cy + sinf(mid_rad) * r_lbl;
 
         if (names[i][0]) {
-            char full_lbl[112];
-            if (has_aud[i]) snprintf(full_lbl, sizeof full_lbl, "%s \xE2\x99\xAA", names[i]);
-            else snprintf(full_lbl, sizeof full_lbl, "%s", names[i]);
             WCHAR wlbl[112];
-            emw_to_wide(full_lbl, wlbl, 112);
-            gp_rectf_t rc = { lx - 58.0f, ly - 26.0f, 116.0f, 52.0f };
-            // Subtle drop shadow for crisp contrast
-            void *br_sh = NULL;
-            g_gp.CreateBrush(0xB0000000u, &br_sh);
-            if (br_sh && f_slot) {
-                gp_rectf_t rcs = { rc.X + 1.5f, rc.Y + 1.5f, rc.Width, rc.Height };
-                g_gp.DrawStr(g, wlbl, -1, is_sel ? f_slot_sel : f_slot, &rcs, sf, br_sh);
-                g_gp.DelBrush(br_sh);
-            }
-            if (f_slot) g_gp.DrawStr(g, wlbl, -1, is_sel ? f_slot_sel : f_slot, &rc, sf, is_sel ? br_txt_sel : br_txt);
+            emw_to_wide(names[i], wlbl, 112);
+            gp_rectf_t rc = { lx - 78.0f * s, ly - 32.0f * s, 156.0f * s, 64.0f * s };
+            if (f_slot) g_gp.DrawStr(g, wlbl, -1, is_sel ? f_slot_sel : f_slot, &rc, sf, is_sel ? br_ink : br_white);
 
-            // Small slot index near inner rim
-            float nx = cx + cosf(mid_rad) * 116.0f;
-            float ny = cy + sinf(mid_rad) * 116.0f;
+            float nx = cx + cosf(mid_rad) * 144.0f * s;
+            float ny = cy + sinf(mid_rad) * 144.0f * s;
             WCHAR wnum[8]; swprintf(wnum, 8, L"%d", i + 1);
-            gp_rectf_t rcn = { nx - 14.0f, ny - 10.0f, 28.0f, 20.0f };
-            if (f_num) g_gp.DrawStr(g, wnum, -1, f_num, &rcn, sf, is_sel ? br_gold : br_txt_dim);
+            gp_rectf_t rcn = { nx - 16.0f * s, ny - 12.0f * s, 32.0f * s, 24.0f * s };
+            if (f_num) g_gp.DrawStr(g, wnum, -1, f_num, &rcn, sf, is_sel ? br_ink : br_dim);
         } else {
-            gp_rectf_t rc = { lx - 24.0f, ly - 12.0f, 48.0f, 24.0f };
-            if (f_num) g_gp.DrawStr(g, L"—", -1, f_num, &rc, sf, br_txt_dim);
+            gp_rectf_t rc = { lx - 28.0f * s, ly - 14.0f * s, 56.0f * s, 28.0f * s };
+            if (f_num) g_gp.DrawStr(g, L"-", -1, f_num, &rc, sf, br_dim);
         }
     }
 
-    // Center hub circle (covers pie tips cleanly)
+    // Center hub circle (matte black + thin beige ring)
     void *br_hub = NULL, *pen_hub = NULL;
-    g_gp.CreateBrush(0xF20B0F1Cu, &br_hub);
-    g_gp.CreatePen((sel >= 0 && names[sel][0]) ? 0xFF66E2FFu : 0xCC4B6A94u, 3.5f, 2, &pen_hub);
+    g_gp.CreateBrush(0xF40A0A0Bu, &br_hub);
+    g_gp.CreatePen((sel >= 0 && names[sel][0]) ? 0xFFF4EFE6u : 0xB8C8B99Eu, 2.2f * s, 2, &pen_hub);
     if (br_hub) { g_gp.FillEll(g, br_hub, cx - r_in, cy - r_in, r_in * 2, r_in * 2); g_gp.DelBrush(br_hub); }
     if (pen_hub) { g_gp.DrawEll(g, pen_hub, cx - r_in, cy - r_in, r_in * 2, r_in * 2); g_gp.DelPen(pen_hub); }
 
-    // Directional aim pointer triangle on the hub rim
+    // Minimal directional aim pointer on hub rim
     if (has_ang) {
         float arad = (aim_ang - 90.0f) * EMW_PI / 180.0f;
         float px = cosf(arad), py = sinf(arad);
         float tx = -py, ty = px;
         gp_pointf_t tri[3] = {
-            { cx + px * (r_in + 13.0f), cy + py * (r_in + 13.0f) },
-            { cx + px * (r_in - 1.0f) + tx * 9.0f, cy + py * (r_in - 1.0f) + ty * 9.0f },
-            { cx + px * (r_in - 1.0f) - tx * 9.0f, cy + py * (r_in - 1.0f) - ty * 9.0f },
+            { cx + px * (r_in + 15.0f * s), cy + py * (r_in + 15.0f * s) },
+            { cx + px * (r_in - 1.0f * s) + tx * 10.0f * s, cy + py * (r_in - 1.0f * s) + ty * 10.0f * s },
+            { cx + px * (r_in - 1.0f * s) - tx * 10.0f * s, cy + py * (r_in - 1.0f * s) - ty * 10.0f * s },
         };
-        g_gp.FillPoly(g, br_gold ? br_gold : br_txt_sel, tri, 3, 0);
+        g_gp.FillPoly(g, br_beige ? br_beige : br_white, tri, 3, 0);
     }
 
-    // Hub text: Selected Emote Name + Page + Controls
     WCHAR wtitle[112];
-    if (sel >= 0 && sel < EMW_SLOTS && names[sel][0]) {
-        emw_to_wide(names[sel], wtitle, 112);
-    } else {
-        wcscpy(wtitle, L"EMOTES");
-    }
-    gp_rectf_t r_title = { cx - 78.0f, cy - 52.0f, 156.0f, 46.0f };
-    if (f_hub) g_gp.DrawStr(g, wtitle, -1, f_hub, &r_title, sf, (sel >= 0 && names[sel][0]) ? br_gold : br_txt_sel);
+    if (sel >= 0 && sel < EMW_SLOTS && names[sel][0]) emw_to_wide(names[sel], wtitle, 112);
+    else wcscpy(wtitle, L"EMOTES");
+    gp_rectf_t r_title = { cx - 98.0f * s, cy - 66.0f * s, 196.0f * s, 58.0f * s };
+    if (f_hub) g_gp.DrawStr(g, wtitle, -1, f_hub, &r_title, sf, (sel >= 0 && names[sel][0]) ? br_beige : br_white);
 
     WCHAR wpage[64];
-    swprintf(wpage, 64, L"PAG %d / %d", page + 1, total_pages);
-    gp_rectf_t r_page = { cx - 72.0f, cy + 0.0f, 144.0f, 22.0f };
-    if (f_num) g_gp.DrawStr(g, wpage, -1, f_num, &r_page, sf, br_txt);
+    swprintf(wpage, 64, L"PAGE %d / %d", page + 1, total_pages);
+    gp_rectf_t r_page = { cx - 88.0f * s, cy - 2.0f * s, 176.0f * s, 26.0f * s };
+    if (f_num) g_gp.DrawStr(g, wpage, -1, f_num, &r_page, sf, br_beige);
 
     const WCHAR *whint = mode
-        ? L"RB: Pag  |  X: Parar\nSoltar LB: Bailar"
-        : L"Q/E: Pag  |  0: Parar\nSoltar F7: Bailar";
-    gp_rectf_t r_hint = { cx - 80.0f, cy + 22.0f, 160.0f, 44.0f };
-    if (f_sub) g_gp.DrawStr(g, whint, -1, f_sub, &r_hint, sf, br_txt_dim);
+        ? L"RB: Page  |  X: Stop\nRelease LB to Play"
+        : L"Q/E: Page  |  0: Stop\nRelease F7 to Play";
+    gp_rectf_t r_hint = { cx - 98.0f * s, cy + 28.0f * s, 196.0f * s, 54.0f * s };
+    if (f_sub) g_gp.DrawStr(g, whint, -1, f_sub, &r_hint, sf, br_dim);
 
-    if (br_txt) g_gp.DelBrush(br_txt);
-    if (br_txt_sel) g_gp.DelBrush(br_txt_sel);
-    if (br_txt_dim) g_gp.DelBrush(br_txt_dim);
-    if (br_gold) g_gp.DelBrush(br_gold);
+    if (br_white) g_gp.DelBrush(br_white);
+    if (br_ink) g_gp.DelBrush(br_ink);
+    if (br_beige) g_gp.DelBrush(br_beige);
+    if (br_dim) g_gp.DelBrush(br_dim);
     if (sf) g_gp.DelSF(sf);
     if (f_slot) g_gp.DelFont(f_slot);
     if (f_slot_sel) g_gp.DelFont(f_slot_sel);
@@ -391,10 +391,9 @@ static DWORD WINAPI em_wheel_thread(LPVOID unused) {
     HWND hw = CreateWindowExW(
         WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
         L"CoopEmoteWheelClass", L"", WS_POPUP,
-        0, 0, EMW_SIZE, EMW_SIZE, NULL, NULL, wc.hInstance, NULL);
+        0, 0, EMW_BASE_SIZE, EMW_BASE_SIZE, NULL, NULL, wc.hInstance, NULL);
     if (!hw) { logf_("emote wheel: CreateWindowExW failed (%lu)", GetLastError()); return 0; }
 
-    // Register background raw mouse sink so mouse aiming works even when UE4 locks cursor to center!
     {
         RAWINPUTDEVICE rid = { 0x01, 0x02, RIDEV_INPUTSINK, hw };
         RegisterRawInputDevices(&rid, 1, sizeof rid);
@@ -402,19 +401,12 @@ static DWORD WINAPI em_wheel_thread(LPVOID unused) {
 
     HDC scrdc = GetDC(NULL);
     HDC memdc = CreateCompatibleDC(scrdc);
-    BITMAPINFO bi;
-    memset(&bi, 0, sizeof bi);
-    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bi.bmiHeader.biWidth = EMW_SIZE;
-    bi.bmiHeader.biHeight = -EMW_SIZE; // top-down
-    bi.bmiHeader.biPlanes = 1;
-    bi.bmiHeader.biBitCount = 32;
-    bi.bmiHeader.biCompression = BI_RGB;
-    void *bits = NULL;
-    HBITMAP hbm = CreateDIBSection(memdc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
-    HGDIOBJ oldbm = SelectObject(memdc, hbm);
+    HGDIOBJ oldbm = NULL;
+    HBITMAP hbm = NULL;
+    int cur_sz = 0;
+    float cur_s = 1.0f;
 
-    logf_("emote wheel: Fortnite radial overlay ready (%dx%d layered alpha)", EMW_SIZE, EMW_SIZE);
+    logf_("emote wheel: minimalistic Code Vein radial overlay ready");
 
     int shown = 0;
     for (;;) {
@@ -428,33 +420,36 @@ static DWORD WINAPI em_wheel_thread(LPVOID unused) {
             RECT gr = { 0, 0, 1920, 1080 };
             HWND ghw = g_emw_game_hwnd;
             if (ghw && GetWindowRect(ghw, &gr)) {
-                int gx = (gr.left + gr.right) / 2;
-                int gy = (gr.top + gr.bottom) / 2;
-                InterlockedExchange(&g_emw_center_x, gx);
-                InterlockedExchange(&g_emw_center_y, gy);
+                InterlockedExchange(&g_emw_center_x, (gr.left + gr.right) / 2);
+                InterlockedExchange(&g_emw_center_y, (gr.top + gr.bottom) / 2);
+            }
+            cur_s = cv_ui_scale(&gr);
+            int want_sz = (int)(EMW_BASE_SIZE * cur_s + 0.5f);
+            if (want_sz != cur_sz) {
+                hbm = cv_ui_make_dib(memdc, want_sz, want_sz, &oldbm, hbm);
+                cur_sz = want_sz;
             }
             InterlockedExchange(&g_emw_dirty, 1);
             ShowWindow(hw, SW_SHOWNOACTIVATE);
-            SetWindowPos(hw, HWND_TOPMOST, (int)g_emw_center_x - EMW_SIZE / 2, (int)g_emw_center_y - EMW_SIZE / 2,
-                         EMW_SIZE, EMW_SIZE, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            SetWindowPos(hw, HWND_TOPMOST, (int)g_emw_center_x - cur_sz / 2, (int)g_emw_center_y - cur_sz / 2,
+                         cur_sz, cur_sz, SWP_NOACTIVATE | SWP_SHOWWINDOW);
             shown = 1;
         } else if (!want && shown) {
             ShowWindow(hw, SW_HIDE);
             shown = 0;
         }
 
-        if (shown && InterlockedExchange(&g_emw_dirty, 0)) {
-            emw_render(memdc);
-            POINT ptDst = { (int)g_emw_center_x - EMW_SIZE / 2, (int)g_emw_center_y - EMW_SIZE / 2 };
+        if (shown && cur_sz > 0 && InterlockedExchange(&g_emw_dirty, 0)) {
+            emw_render(memdc, cur_sz, cur_s);
+            POINT ptDst = { (int)g_emw_center_x - cur_sz / 2, (int)g_emw_center_y - cur_sz / 2 };
             POINT ptSrc = { 0, 0 };
-            SIZE sz = { EMW_SIZE, EMW_SIZE };
+            SIZE sz = { cur_sz, cur_sz };
             BLENDFUNCTION bf = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
             UpdateLayeredWindow(hw, scrdc, &ptDst, &sz, memdc, &ptSrc, 0, &bf, ULW_ALPHA);
         }
         Sleep(shown ? 16 : 35);
     }
-    SelectObject(memdc, oldbm);
-    DeleteObject(hbm);
+    if (hbm) { SelectObject(memdc, oldbm); DeleteObject(hbm); }
     DeleteDC(memdc);
     ReleaseDC(NULL, scrdc);
     return 0;
@@ -476,7 +471,6 @@ static int emw_vec_to_slot(float dx, float dy, float *out_deg) {
     return slot;
 }
 
-// Helper: check if one bind token code is currently pressed
 static int emw_code_down(uint32_t c, WORD btn, BYTE lt, BYTE rt) {
     uint32_t v = c & 0xFFFF;
     switch (c >> 16) {
@@ -488,13 +482,11 @@ static int emw_code_down(uint32_t c, WORD btn, BYTE lt, BYTE rt) {
     return 0;
 }
 
-// Called every 16-30 ms from uk_thread when game window is focused!
-// Implements HOLD -> AIM -> RELEASE -> DANCE for both Keyboard (F7 + Mouse) and Gamepad (LB+DPadDown -> hold LB + Stick -> release LB)!
 static void em_wheel_poll(HWND game_hwnd, const uk_bind_t *kb_bind, const uk_bind_t *gp_bind,
                           WORD btn, BYTE lt, BYTE rt, SHORT lx, SHORT ly, SHORT rx, SHORT ry, ULONGLONG now) {
     static int open = 0;
-    static int open_mode = 0;         // 0 = kb, 1 = gp
-    static uint32_t hold_code = 0;    // the button/key being held to keep the wheel open (first token of bind!)
+    static int open_mode = 0;
+    static uint32_t hold_code = 0;
     static int kb_was = 1, gp_was = 1;
     static int cancelled = 0;
     static POINT mouse_anchor = { 0, 0 };
@@ -536,23 +528,14 @@ static void em_wheel_poll(HWND game_hwnd, const uk_bind_t *kb_bind, const uk_bin
         return;
     }
 
-    // Wheel is OPEN: check if the held trigger key/button is still down
     int still_held = emw_code_down(hold_code, btn, lt, rt);
 
-    // Total pages snapshot
     int total_emotes = g_em_clip_n;
     int total_pages = (total_emotes + EMW_SLOTS - 1) / EMW_SLOTS;
     if (total_pages < 1) total_pages = 1;
     int cur_page = (int)g_emw_page;
     if (cur_page >= total_pages) { cur_page = 0; InterlockedExchange(&g_emw_page, 0); InterlockedExchange(&g_emw_dirty, 1); }
 
-    // Auxiliary actions while wheel is held open:
-    // Bit 0: Next Page (RB / RT / E / Right / RMouse)
-    // Bit 1: Prev Page (Q / Left)
-    // Bit 2: Stop Emote (X / 0 / Num0)
-    // Bit 3: Cancel without dancing (B / Esc)
-    // Bit 4: Random Emote (Y / R)
-    // Bits 5..12: Direct keys 1..8
     uint32_t aux = 0;
     if (now - open_at > 150) {
         if ((btn & 0x0200) || (rt > 140) || (GetAsyncKeyState('E') & 0x8000) || (GetAsyncKeyState(VK_RIGHT) & 0x8000) || (GetAsyncKeyState(VK_RBUTTON) & 0x8000)) aux |= (1u << 0);
@@ -578,7 +561,6 @@ static void em_wheel_poll(HWND game_hwnd, const uk_bind_t *kb_bind, const uk_bin
         InterlockedExchange(&g_emw_dirty, 1);
     }
     if (aux_rise & (1u << 2)) {
-        // Immediate STOP emote & close
         cancelled = 1;
         open = 0;
         coop_menu_set_grace(200);
@@ -587,7 +569,6 @@ static void em_wheel_poll(HWND game_hwnd, const uk_bind_t *kb_bind, const uk_bin
         return;
     }
     if (aux_rise & (1u << 3)) {
-        // Cancel cleanly without playing
         cancelled = 1;
         open = 0;
         coop_menu_set_grace(200);
@@ -595,7 +576,6 @@ static void em_wheel_poll(HWND game_hwnd, const uk_bind_t *kb_bind, const uk_bin
         return;
     }
     if (aux_rise & (1u << 4)) {
-        // Random emote & close
         if (total_emotes > 0) {
             int ridx = (int)(now % (ULONGLONG)total_emotes);
             char cmd[96];
@@ -627,7 +607,6 @@ static void em_wheel_poll(HWND game_hwnd, const uk_bind_t *kb_bind, const uk_bin
         }
     }
 
-    // Aiming: Right Stick (preferred, no walking!) -> Left Stick -> Mouse delta from anchor (for keyboard F7)
     int new_sel = (int)g_emw_sel;
     int new_has_ang = (int)g_emw_has_angle;
     float new_ang = g_emw_angle;
@@ -642,7 +621,6 @@ static void em_wheel_poll(HWND game_hwnd, const uk_bind_t *kb_bind, const uk_bin
         new_sel = emw_vec_to_slot((float)lx, -(float)ly, &new_ang);
         new_has_ang = 1;
     } else if (open_mode == 0) {
-        // Use hardware raw mouse delta (works even when Code Vein locks cursor to center!)
         float dx = (float)g_emw_raw_x;
         float dy = (float)g_emw_raw_y;
         float mm = sqrtf(dx * dx + dy * dy);
@@ -650,7 +628,6 @@ static void em_wheel_poll(HWND game_hwnd, const uk_bind_t *kb_bind, const uk_bin
             new_sel = emw_vec_to_slot(dx, dy, &new_ang);
             new_has_ang = 1;
         } else {
-            // Fallback to cursor position delta if raw input didn't fire
             POINT cur_m;
             GetCursorPos(&cur_m);
             float cdx = (float)(cur_m.x - mouse_anchor.x);
@@ -672,7 +649,6 @@ static void em_wheel_poll(HWND game_hwnd, const uk_bind_t *kb_bind, const uk_bin
         InterlockedExchange(&g_emw_dirty, 1);
     }
 
-    // ON RELEASE: play the selected emote immediately!
     if (!still_held) {
         open = 0;
         coop_menu_set_grace(200);
