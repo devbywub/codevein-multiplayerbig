@@ -101,7 +101,7 @@ do
     end
 end
 
-local cfg = {enabled = "1", host = "auto", guest = "auto", sessiondiag = "0", remember = "0", versioncheck = "0", max_players = "3"}
+local cfg = {enabled = "1", host = "auto", guest = "off", sessiondiag = "0", remember = "0", versioncheck = "0", max_players = "3"}
 local function readConfig()
     local f = io.open(MOD_DIR .. "\\config.txt", "r")
     if not f then return end
@@ -648,7 +648,7 @@ local function tick()
         end
     end
     local wantHost = s.authority and (cfg.host == "always" or (cfg.host == "auto" and hostSticky))
-    local wantGuest = cfg.guest == "always" or (cfg.guest == "auto" and guestSticky)
+    local wantGuest = false   -- auto-join removed: guests join manually or via Discord invite only
 
     local line = stateLine(s)
     if line ~= lastLine then log("STATE " .. line); lastLine = line end

@@ -1,6 +1,6 @@
 enabled=1
 host=auto
-guest=auto
+guest=off
 max_players=3
 sessiondiag=0
 remember=0
