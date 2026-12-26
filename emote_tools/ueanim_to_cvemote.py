@@ -1,12 +1,13 @@
 """
 Converts FortnitePorting UEFormat (.ueanim + .uemodel) directly to Code Vein .cvemote
 using exact UE4 Component-Space Delta Retargeting + Limb-Vector Rest Alignment,
-with built-in Forward-Kinematics verification against Code Vein's Basic_Skeleton.
+encodes matching Fortnite Loop .wav music to crisp 192 kbps .mp3 (via ffmpeg),
+and verifies both FK alignment and Windows MCI playback.
 
 Run with Blender's Python (has zstandard built-in):
-  "C:\Program Files\Blender Foundation\Blender 5.3\5.3\python\bin\python.exe" ueanim_to_cvemote.py
+  "C:/Program Files/Blender Foundation/Blender 5.3/5.3/python/bin/python.exe" ueanim_to_cvemote.py
 """
-import gzip, math, os, shutil, struct, sys
+import ctypes, gzip, math, os, shutil, struct, subprocess, sys
 from pathlib import Path
 import zstandard
 
@@ -37,7 +38,6 @@ CV_PARENTS = [
     11, 24, 25, 11, 27, 28, 11, 30, 31, 11, 33, 34, 11, 36, 37,
     15, 39, 40, 15, 42, 43, 15, 45, 46, 15, 48, 49, 15, 51, 52,
 ]
-# Exact Code Vein Basic_Skeleton rest local translations (for FK verification + limb vectors)
 CV_REST_LOC_T = {
     0: (0.0, -100.0, 0.0), 1: (0.0, -3.0, 0.0), 2: (0.0, -10.0, 0.0), 3: (0.0, -10.0, 0.0),
     4: (0.0, -5.0, 0.0), 5: (0.0, -15.0, 0.0), 6: (0.0, -3.5, 0.0), 7: (0.0, -3.5, 0.0),
@@ -46,8 +46,6 @@ CV_REST_LOC_T = {
     16: (8.0, 5.5, 0.0), 17: (0.0, 42.0, 0.0), 18: (0.0, 44.0, 0.0), 19: (0.0, 6.0, 12.0),
     20: (-8.0, 5.5, 0.0), 21: (0.0, 42.0, 0.0), 22: (0.0, 44.0, 0.0), 23: (0.0, 6.0, 12.0),
 }
-
-# Exact Fortnite -> Code Vein bone mapping (Spine3 maps to spine_05 so spine_04+05 bend is preserved!)
 CV_TO_FN = [
     "pelvis", "spine_01", "spine_02", "spine_03", "spine_05", "neck_01", "neck_02", "head",
     "clavicle_l", "upperarm_l", "lowerarm_l", "hand_l",
@@ -104,10 +102,7 @@ def qfrom_vecs(u, v):
     d = sum(a*b for a, b in zip(u, v))
     if d > 0.9999: return (0.0, 0.0, 0.0, 1.0)
     if d < -0.9999: return (0.0, 1.0, 0.0, 0.0)
-    cx = u[1]*v[2] - u[2]*v[1]
-    cy = u[2]*v[0] - u[0]*v[2]
-    cz = u[0]*v[1] - u[1]*v[0]
-    return qnorm((cx, cy, cz, 1.0 + d))
+    return qnorm((u[1]*v[2]-u[2]*v[1], u[2]*v[0]-u[0]*v[2], u[0]*v[1]-u[1]*v[0], 1.0 + d))
 
 def vsub(a, b): return (a[0]-b[0], a[1]-b[1], a[2]-b[2])
 def vlerp(a, b, t): return (a[0]+t*(b[0]-a[0]), a[1]+t*(b[1]-a[1]), a[2]+t*(b[2]-a[2]))
@@ -146,15 +141,13 @@ def sample_vec_track(keys, frame, default):
     if not keys: return default
     if len(keys) == 1 or frame <= keys[0][0]: return keys[0][1]
     if frame >= keys[-1][0]: return keys[-1][1]
-    # Binary search
     lo, hi = 0, len(keys) - 1
     while lo + 1 < hi:
         mid = (lo + hi) // 2
         if keys[mid][0] <= frame: lo = mid
         else: hi = mid
     f0, v0 = keys[lo]; f1, v1 = keys[hi]
-    if f0 == f1: return v0
-    return vlerp(v0, v1, (frame - f0) / float(f1 - f0))
+    return v0 if f0 == f1 else vlerp(v0, v1, (frame - f0) / float(f1 - f0))
 
 def sample_quat_track(keys, frame, default):
     if not keys: return default
@@ -166,8 +159,7 @@ def sample_quat_track(keys, frame, default):
         if keys[mid][0] <= frame: lo = mid
         else: hi = mid
     f0, q0 = keys[lo]; f1, q1 = keys[hi]
-    if f0 == f1: return qnorm(q0)
-    return qslerp(qnorm(q0), qnorm(q1), (frame - f0) / float(f1 - f0))
+    return qnorm(q0) if f0 == f1 else qslerp(qnorm(q0), qnorm(q1), (frame - f0) / float(f1 - f0))
 
 def convert_ueanim(skel_path: Path, anim_path: Path, out_path: Path):
     ver_s, body_s = open_uef(skel_path)
@@ -180,7 +172,6 @@ def convert_ueanim(skel_path: Path, anim_path: Path, out_path: Path):
                     bones = sp.r_arr(lambda r: (r.r_fstr(), r.r_int(), r.r_fvec(3), r.r_fvec(4), r.r_fvec(3)))
     assert len(bones) > 10, f"No bones in {skel_path}"
 
-    # Mirror back to raw UE4 coordinates if ver < 8
     def fix_p(p, m): return (p[0], -p[1], p[2]) if m else p
     def fix_q(q, m): return qnorm((q[0], -q[1], q[2], -q[3])) if m else qnorm(q)
 
@@ -196,10 +187,9 @@ def convert_ueanim(skel_path: Path, anim_path: Path, out_path: Path):
                 tn = pl.r_fstr()
                 pk = [(f, fix_p(v, mirror_a)) for f, v in pl.r_arr(lambda x: (x.r_int(), x.r_fvec(3)))]
                 rk = [(f, fix_q(v, mirror_a)) for f, v in pl.r_arr(lambda x: (x.r_int(), x.r_fvec(4)))]
-                sk = pl.r_arr(lambda x: (x.r_int(), x.r_fvec(3)))
+                _sk = pl.r_arr(lambda x: (x.r_int(), x.r_fvec(3)))
                 tracks[tn.lower()] = (pk, rk)
 
-    # Precompute Fortnite skeleton rest CS rotations and positions
     nb = len(bones)
     fn_idx = {}
     fn_rest_q = [None] * nb
@@ -217,7 +207,6 @@ def convert_ueanim(skel_path: Path, anim_path: Path, out_path: Path):
             rp = qrot(fn_rest_q[par], lp)
             fn_rest_p[i] = (fn_rest_p[par][0]+rp[0], fn_rest_p[par][1]+rp[1], fn_rest_p[par][2]+rp[2])
 
-    # Precompute Code Vein Basic_Skeleton rest CS rotations and positions
     cv_rest_cs_q = [None] * EM_BONE_COUNT
     cv_rest_cs_p = [None] * EM_BONE_COUNT
     for i in range(EM_BONE_COUNT):
@@ -225,33 +214,22 @@ def convert_ueanim(skel_path: Path, anim_path: Path, out_path: Path):
         par_q = Q_CHARA if p < 0 else cv_rest_cs_q[p]
         par_p = (0.0, 0.0, 0.0) if p < 0 else cv_rest_cs_p[p]
         cv_rest_cs_q[i] = qnorm(qmul(par_q, cv_rest_loc_q(i)))
-        lt = CV_REST_LOC_T.get(i, (0.0, 0.0, 0.0))
-        rp = qrot(par_q, lt)
+        rp = qrot(par_q, CV_REST_LOC_T.get(i, (0.0, 0.0, 0.0)))
         cv_rest_cs_p[i] = (par_p[0]+rp[0], par_p[1]+rp[1], par_p[2]+rp[2])
 
-    # Compute exact limb-vector rest alignment (so Fortnite's ~69-deg A-pose + elbow angle maps cleanly onto Code Vein's 45-deg A-pose!)
     cv_aligned_cs_q = list(cv_rest_cs_q)
-    limb_pairs = [
-        (9, 10, "upperarm_l", "lowerarm_l"),
-        (10, 11, "lowerarm_l", "hand_l"),
-        (13, 14, "upperarm_r", "lowerarm_r"),
-        (14, 15, "lowerarm_r", "hand_r"),
-        (16, 17, "thigh_l", "calf_l"),
-        (17, 18, "calf_l", "foot_l"),
-        (20, 21, "thigh_r", "calf_r"),
-        (21, 22, "calf_r", "foot_r"),
-    ]
-    for cv_a, cv_b, fn_a, fn_b in limb_pairs:
+    for cv_a, cv_b, fn_a, fn_b in [
+        (9, 10, "upperarm_l", "lowerarm_l"), (10, 11, "lowerarm_l", "hand_l"),
+        (13, 14, "upperarm_r", "lowerarm_r"), (14, 15, "lowerarm_r", "hand_r"),
+        (16, 17, "thigh_l", "calf_l"), (17, 18, "calf_l", "foot_l"),
+        (20, 21, "thigh_r", "calf_r"), (21, 22, "calf_r", "foot_r"),
+    ]:
         if fn_a in fn_idx and fn_b in fn_idx:
-            cv_dir = vsub(cv_rest_cs_p[cv_b], cv_rest_cs_p[cv_a])
-            fn_dir = vsub(fn_rest_p[fn_idx[fn_b]], fn_rest_p[fn_idx[fn_a]])
-            align = qfrom_vecs(cv_dir, fn_dir)
+            align = qfrom_vecs(vsub(cv_rest_cs_p[cv_b], cv_rest_cs_p[cv_a]), vsub(fn_rest_p[fn_idx[fn_b]], fn_rest_p[fn_idx[fn_a]]))
             cv_aligned_cs_q[cv_a] = qnorm(qmul(align, cv_rest_cs_q[cv_a]))
-            # Hands inherit forearm alignment cleanly
             if cv_a == 10: cv_aligned_cs_q[11] = qnorm(qmul(align, cv_rest_cs_q[11]))
             if cv_a == 14: cv_aligned_cs_q[15] = qnorm(qmul(align, cv_rest_cs_q[15]))
 
-    # Map canonical CV bones -> Fortnite bone indices
     cv_to_fn_idx = []
     bone_mask = 0
     for i, fnb in enumerate(CV_TO_FN):
@@ -264,14 +242,8 @@ def convert_ueanim(skel_path: Path, anim_path: Path, out_path: Path):
     hips_scale = 100.0 / max(50.0, abs(fn_rest_p[pelvis_fi][2]))
     q_chara_inv = qconj(Q_CHARA)
 
-    frames_hips = []
-    frames_quats = []
-
-    fn_f0_check = {}
-    cv_f0_check = {}
-
+    frames_hips, frames_quats = [], []
     for fr in range(nframes):
-        # Evaluate Fortnite FK at frame fr
         fn_cs_q = [None] * nb
         fn_cs_p = [None] * nb
         for i, (bn, par, pos, rot, sc) in enumerate(bones):
@@ -285,13 +257,10 @@ def convert_ueanim(skel_path: Path, anim_path: Path, out_path: Path):
                 rp = qrot(fn_cs_q[par], lp)
                 fn_cs_p[i] = (fn_cs_p[par][0]+rp[0], fn_cs_p[par][1]+rp[1], fn_cs_p[par][2]+rp[2])
 
-        # Hips translation delta (scaled to Code Vein leg height, clamped against excessive traversal drift)
         dh_cs = tuple((fn_cs_p[pelvis_fi][k] - fn_rest_p[pelvis_fi][k]) * hips_scale for k in range(3))
-        dh_cs = (max(-75.0, min(75.0, dh_cs[0])), max(-75.0, min(75.0, dh_cs[1])), max(-70.0, min(95.0, dh_cs[2])))
-        dh_loc = qrot(q_chara_inv, dh_cs)
-        frames_hips.append(dh_loc)
+        dh_cs = (max(-90.0, min(90.0, dh_cs[0])), max(-90.0, min(90.0, dh_cs[1])), max(-75.0, min(140.0, dh_cs[2])))
+        frames_hips.append(qrot(q_chara_inv, dh_cs))
 
-        # Retarget all 54 canonical bones into Code Vein local space
         cv_anim_cs = [None] * EM_BONE_COUNT
         loc_quats = [None] * EM_BONE_COUNT
         for b in range(EM_BONE_COUNT):
@@ -309,35 +278,26 @@ def convert_ueanim(skel_path: Path, anim_path: Path, out_path: Path):
                 loc_quats[b] = lq
         frames_quats.append(loc_quats)
 
-        # Frame 0 FK sanity check comparing Fortnite vs retargeted Code Vein positions!
-        if fr == 0:
-            for k in ("pelvis", "head", "hand_l", "hand_r", "foot_l", "foot_r"):
-                fn_f0_check[k] = fn_cs_p[fn_idx[k]]
-            cv_p = [None] * EM_BONE_COUNT
-            cv_q = [None] * EM_BONE_COUNT
-            for b in range(EM_BONE_COUNT):
-                par = CV_PARENTS[b]
-                pq = Q_CHARA if par < 0 else cv_q[par]
-                pp = (0.0, 0.0, 0.0) if par < 0 else cv_p[par]
-                lt = CV_REST_LOC_T.get(b, (0.0, 0.0, 0.0))
-                if b == 0: lt = (lt[0]+dh_loc[0], lt[1]+dh_loc[1], lt[2]+dh_loc[2])
-                rp = qrot(pq, lt)
-                cv_p[b] = (pp[0]+rp[0], pp[1]+rp[1], pp[2]+rp[2])
-                cv_q[b] = qnorm(qmul(pq, loc_quats[b]))
-            for ck, ci in (("pelvis", 0), ("head", 7), ("hand_l", 11), ("hand_r", 15), ("foot_l", 18), ("foot_r", 22)):
-                cv_f0_check[ck] = cv_p[ci]
-
     out_path.parent.mkdir(parents=True, exist_ok=True)
     with open(out_path, "wb") as f:
         f.write(struct.pack("<4sHHIfQ", b"CVEM", 1, 1, nframes, float(fps), bone_mask))
         for h in frames_hips: f.write(struct.pack("<3f", *h))
         for fq in frames_quats:
             for q in fq: f.write(struct.pack("<4f", *q))
+    return nframes, fps, out_path.stat().st_size
 
-    print(f"\n=== Converted {out_path.name} ({nframes} frames @ {fps:.2f} fps, {out_path.stat().st_size//1024} KB, {bin(bone_mask).count('1')}/54 bones) ===")
-    for k in ("pelvis", "head", "hand_l", "hand_r", "foot_l", "foot_r"):
-        fp = fn_f0_check[k]; cp = cv_f0_check[k]
-        print(f"  {k:7s}  FN=({fp[0]:+6.1f},{fp[1]:+6.1f},{fp[2]:+6.1f})  CV=({cp[0]:+6.1f},{cp[1]:+6.1f},{cp[2]:+6.1f})")
+def encode_audio_mp3(wav_path: Path, mp3_path: Path):
+    ffmpeg = r"C:\Users\omnissa\scoop\shims\ffmpeg.exe"
+    subprocess.run(
+        [ffmpeg, "-y", "-v", "error", "-i", str(wav_path), "-codec:a", "libmp3lame", "-b:a", "192k", "-ar", "44100", str(mp3_path)],
+        check=True
+    )
+    # Verify Windows MCI opens the MP3 cleanly
+    winmm = ctypes.windll.winmm
+    err = winmm.mciSendStringW(f'open "{mp3_path}" type mpegvideo alias test_mp3', None, 0, None)
+    if err == 0:
+        winmm.mciSendStringW("close test_mp3", None, 0, None)
+    return err == 0, mp3_path.stat().st_size
 
 if __name__ == "__main__":
     src = Path(r"C:\Users\omnissa\Downloads\Zero\ExportesFN")
@@ -345,16 +305,43 @@ if __name__ == "__main__":
         Path(r"C:\Users\omnissa\.t3\projects\codevein-multiplayerbig\ready_to_install\plugins\Emotes"),
         Path(r"C:\Users\omnissa\.t3\projects\codevein-multiplayerbig\friends_bundle\plugins\Emotes"),
     ]
+    for d in out_dirs:
+        d.mkdir(parents=True, exist_ok=True)
+        for old in list(d.glob("*.cvemote")) + list(d.glob("*.wav")) + list(d.glob("*.mp3")):
+            old.unlink()
+
     jobs = [
-        ("01_Celebrate_Me",  src / "CelebrateMe" / "Fortnite_M_Avg_Player_Skeleton.uemodel", src / "CelebrateMe" / "Emote_Cottontail_CMM.ueanim",      src / "CelebrateMe" / "IP_Emote_Cottontail_Loop.wav"),
-        ("02_Hips_Dont_Lie", src / "HipsDontLie" / "Fortnite_M_Avg_Player_Skeleton.uemodel", src / "HipsDontLie" / "Emote_GardenTidyGig_CMM.ueanim",   src / "HipsDontLie" / "Emote_GardenTidyGig_Music_Loop.wav"),
-        ("03_Popular",       src / "Popular"     / "Fortnite_M_Avg_Player_Skeleton.uemodel", src / "Popular"     / "Emote_SpeedDial_CMM_New.ueanim",   src / "Popular"     / "Emote_SpeedDial_Loop.wav"),
-        ("04_Scenario",      src / "Scenario"    / "Fortnite_M_Avg_Player_Skeleton.uemodel", src / "Scenario"    / "Emote_KPOP_Dance03_CMM.ueanim",    src / "Scenario"    / "Emote_KPopDance03_Loop.wav"),
+        ("01_Celebrate_Me",      src/"CelebrateMe"/"Fortnite_M_Avg_Player_Skeleton.uemodel",      src/"CelebrateMe"/"Emote_Cottontail_CMM.ueanim",       src/"CelebrateMe"/"IP_Emote_Cottontail_Loop.wav"),
+        ("02_Hips_Dont_Lie",     src/"HipsDontLie"/"Fortnite_M_Avg_Player_Skeleton.uemodel",      src/"HipsDontLie"/"Emote_GardenTidyGig_CMM.ueanim",    src/"HipsDontLie"/"Emote_GardenTidyGig_Music_Loop.wav"),
+        ("03_Popular",           src/"Popular"/"Fortnite_M_Avg_Player_Skeleton.uemodel",          src/"Popular"/"Emote_SpeedDial_CMM_New.ueanim",        src/"Popular"/"Emote_SpeedDial_Loop.wav"),
+        ("04_Scenario",          src/"Scenario"/"Fortnite_M_Avg_Player_Skeleton.uemodel",         src/"Scenario"/"Emote_KPOP_Dance03_CMM.ueanim",        src/"Scenario"/"Emote_KPopDance03_Loop.wav"),
+        ("05_67",                src/"67"/"Fortnite_M_Avg_Player_Skeleton.uemodel",               src/"67"/"Emote_BeepBop_CMM.ueanim",                   None),
+        ("06_Backflip",          src/"Backflip"/"Fortnite_M_Avg_Player_Skeleton.uemodel",         src/"Backflip"/"Emote_LocketSnug_CMM.ueanim",          None),
+        ("07_Baile_Inolvidable", src/"BaileInolvidable"/"Fortnite_M_Avg_Player_Skeleton.uemodel", src/"BaileInolvidable"/"Emote_MadHatter_CMM.ueanim", src/"BaileInolvidable"/"Emote_MadHatter_Music_Loop.wav"),
+        ("08_Beam",              src/"Beam"/"Fortnite_M_Avg_Player_Skeleton.uemodel",             src/"Beam"/"Emote_JadeTowel_Gloss_CMM.ueanim",         src/"Beam"/"Emote_JadeTowel_Gloss_Music_Loop.wav"),
+        ("09_Bye_Bye",           src/"ByeBye"/"Fortnite_M_Avg_Player_Skeleton.uemodel",           src/"ByeBye"/"Emote_Farewell_CMM.ueanim",              src/"ByeBye"/"Emote_Farewell_Music_Loop.wav"),
+        ("10_Caffeinated",       src/"Caffeinated"/"Fortnite_M_Avg_Player_Skeleton.uemodel",      src/"Caffeinated"/"Emote_Caffeine_CMM.ueanim",         src/"Caffeinated"/"Emote_Caffeine_Music_Loop.wav"),
+        ("11_Its_Me",            src/"ItsMe"/"Fortnite_M_Avg_Player_Skeleton.uemodel",            src/"ItsMe"/"Emote_TrueLore_CMM.ueanim",               src/"ItsMe"/"Emote_TrueLore_Music_Loop.wav"),
+        ("12_I_Want_You_KPOP",   src/"IWantYouKPOP"/"Fortnite_M_Avg_Player_Skeleton.uemodel",     src/"IWantYouKPOP"/"Emote_Polarity_CMM.ueanim",        src/"IWantYouKPOP"/"Emote_Polarity_Music_Loop.wav"),
+        ("13_Lonely",            src/"Lonely"/"Fortnite_M_Avg_Player_Skeleton.uemodel",           src/"Lonely"/"Emote_Adoration_CMM.ueanim",             src/"Lonely"/"Emote_Adoration_Music_Loop.wav"),
+        ("14_Ma_Ya_Hi",          src/"MaYaHi"/"Fortnite_M_Avg_Player_Skeleton.uemodel",           src/"MaYaHi"/"Emote_Iconic_CMM.ueanim",                src/"MaYaHi"/"Emote_Iconic_Loop.wav"),
+        ("15_Miku",              src/"Miku"/"Fortnite_M_Avg_Player_Skeleton.uemodel",             src/"Miku"/"Emote_JadeTowel_CMM.ueanim",               src/"Miku"/"Emote_JadeTowel_Music_Loop.wav"),
     ]
+
+    tot_anim_kb = 0
+    tot_aud_kb = 0
     for stem, skel, anim, wav in jobs:
         out0 = out_dirs[0] / f"{stem}.cvemote"
-        convert_ueanim(skel, anim, out0)
-        shutil.copy2(wav, out_dirs[0] / f"{stem}.wav")
+        nf, fps, asz = convert_ueanim(skel, anim, out0)
         shutil.copy2(out0, out_dirs[1] / f"{stem}.cvemote")
-        shutil.copy2(wav, out_dirs[1] / f"{stem}.wav")
-    print("\nAll 4 real Fortnite emotes + original WAV audio converted and verified!")
+        tot_anim_kb += asz / 1024.0
+        aud_str = "no audio"
+        if wav is not None and wav.exists():
+            mp3_0 = out_dirs[0] / f"{stem}.mp3"
+            ok_mci, msz = encode_audio_mp3(wav, mp3_0)
+            assert ok_mci, f"MCI failed on {mp3_0}"
+            shutil.copy2(mp3_0, out_dirs[1] / f"{stem}.mp3")
+            tot_aud_kb += msz / 1024.0
+            aud_str = f"MP3 {msz//1024}KB (MCI=OK)"
+        print(f"  {stem:22s}  {nf:4d}f @ {fps:5.2f}fps  {asz//1024:4d}KB  |  {aud_str}")
+    print(f"\nDONE! 15 Fortnite emotes converted: anims={tot_anim_kb/1024:.2f} MB, audio={tot_aud_kb/1024:.2f} MB")

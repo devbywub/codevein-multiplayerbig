@@ -4089,11 +4089,9 @@ static void uk_poll_bind(uk_bind_t *b, const char *label, const char *fname, WOR
 }
 static DWORD WINAPI uk_thread(LPVOID unused) {
     (void)unused;
-    uk_bind_t binds[3];
+    uk_bind_t binds[4];
     memset(binds, 0, sizeof binds);
-    strcpy(binds[0].cur, "-"); binds[0].was = 1;
-    strcpy(binds[1].cur, "-"); binds[1].was = 1;
-    strcpy(binds[2].cur, "-"); binds[2].was = 1;
+    for (int i = 0; i < 4; i++) { strcpy(binds[i].cur, "-"); binds[i].was = 1; }
     int pads[4] = {0};
     ULONGLONG read_at = 0, scan_at = 0;
     pn_xget_fn xget = NULL;
@@ -4111,17 +4109,18 @@ static DWORD WINAPI uk_thread(LPVOID unused) {
         DeleteFileA(sp);
     }
     for (;;) {
-        int any_n = binds[0].n || binds[1].n || binds[2].n;
+        int any_n = binds[0].n || binds[1].n || binds[2].n || binds[3].n;
         Sleep(any_n ? 30 : 500);
         ULONGLONG now = GetTickCount64();
         if (now - read_at >= 3000) {
             read_at = now;
             static char ini[INI_BUF_SIZE];
-            char uval[96] = "", pval[96] = "F10", eval[96] = "F7", vval[32] = "";
+            char uval[96] = "", pval[96] = "F10", eval[96] = "F7", egval[96] = "Gamepad_LeftShoulder+Gamepad_DPad_Down", vval[32] = "";
             if (read_small_file("CoopNative.ini", ini, sizeof ini)) {
                 ini_find_val(ini, "unstuck_key", uval, sizeof uval);
                 if (!ini_find_val(ini, "party_menu_key", pval, sizeof pval)) strcpy(pval, "F10");
                 if (!ini_find_val(ini, "emote_menu_key", eval, sizeof eval)) strcpy(eval, "F7");
+                if (!ini_find_val(ini, "emote_gamepad_key", egval, sizeof egval)) strcpy(egval, "Gamepad_LeftShoulder+Gamepad_DPad_Down");
                 InterlockedExchange(&g_em_audio_on, ini_is_off(ini, "emote_audio") ? 0 : 1);
                 if (ini_find_val(ini, "emote_volume", vval, sizeof vval)) {
                     long vv = strtol(vval, NULL, 10);
@@ -4131,31 +4130,37 @@ static DWORD WINAPI uk_thread(LPVOID unused) {
             uk_parse_bind(&binds[0], "unstuck key", uval, &xget);
             uk_parse_bind(&binds[1], "party menu key", pval, &xget);
             uk_parse_bind(&binds[2], "emote menu key", eval, &xget);
+            uk_parse_bind(&binds[3], "emote gamepad key", egval, &xget);
             scan_at = 0;
         }
-        if (!binds[0].n && !binds[1].n && !binds[2].n) continue;
+        if (!binds[0].n && !binds[1].n && !binds[2].n && !binds[3].n) continue;
         HWND fg = GetForegroundWindow(); DWORD pid = 0;
         if (fg) GetWindowThreadProcessId(fg, &pid);
-        if (pid != GetCurrentProcessId()) { binds[0].was = 1; binds[1].was = 1; binds[2].was = 1; continue; }
-        WORD btn = 0; BYTE lt = 0, rt = 0;
-        if (!xget && binds[2].n) {
+        if (pid != GetCurrentProcessId()) { for (int i = 0; i < 4; i++) binds[i].was = 1; continue; }
+        WORD btn = 0; BYTE lt = 0, rt = 0; SHORT stick_ly = 0;
+        if (!xget && (binds[2].n || binds[3].n)) {
             HMODULE x = LoadLibraryA("xinput1_4.dll");
             if (!x) x = LoadLibraryA("xinput1_3.dll");
             if (!x) x = LoadLibraryA("xinput9_1_0.dll");
             if (x) xget = (pn_xget_fn)GetProcAddress(x, "XInputGetState");
         }
-        if ((binds[0].pad || binds[1].pad || binds[2].n) && xget) {
-            // connected pads are looked up every 3 s (asking a missing pad is slow), as the piano does
+        if ((binds[0].pad || binds[1].pad || binds[2].n || binds[3].n) && xget) {
             if (now - scan_at > 3000) { scan_at = now; for (int i = 0; i < 4; i++) { pn_xstate s; pads[i] = xget((DWORD)i, &s) == 0; } }
             for (int i = 0; i < 4; i++) if (pads[i]) {
                 pn_xstate s;
-                if (xget((DWORD)i, &s) == 0) { btn |= s.buttons; if (s.lt > lt) lt = s.lt; if (s.rt > rt) rt = s.rt; } else pads[i] = 0;
+                if (xget((DWORD)i, &s) == 0) {
+                    btn |= s.buttons;
+                    if (s.lt > lt) lt = s.lt;
+                    if (s.rt > rt) rt = s.rt;
+                    if (abs((int)s.ly) > abs((int)stick_ly)) stick_ly = s.ly;
+                } else pads[i] = 0;
             }
         }
         uk_poll_bind(&binds[0], "unstuck key", "CoopNative.unstuck", btn, lt, rt, now);
         uk_poll_bind(&binds[1], "party menu key", "CoopNative.partymenu", btn, lt, rt, now);
         uk_poll_bind(&binds[2], "emote menu key", "CoopNative.emotemenu", btn, lt, rt, now);
-        if (binds[2].n) em_poll_menu_keys(btn);
+        uk_poll_bind(&binds[3], "emote gamepad key", "CoopNative.emotemenu", btn, lt, rt, now);
+        if (binds[2].n || binds[3].n) em_poll_menu_keys(btn, stick_ly, now);
     }
     return 0;
 }
@@ -8991,6 +8996,9 @@ static void settings_apply(void) {
         } else if (!_stricmp(key, "emote_menu_key")) {
             if (!*val || strlen(val) > 90 || strchr(val, '=')) { logf_("settings: emote_menu_key = '%s' is not a key name -> left as it is", val); continue; }
             changed += st_set(ini, "CoopNative.ini", "emote_menu_key", val, key);
+        } else if (!_stricmp(key, "emote_gamepad_key")) {
+            if (!*val || strlen(val) > 90 || strchr(val, '=')) { logf_("settings: emote_gamepad_key = '%s' is not a key name -> left as it is", val); continue; }
+            changed += st_set(ini, "CoopNative.ini", "emote_gamepad_key", val, key);
         } else if (!_stricmp(key, "emote_audio")) {
             ST_NEED_ONOFF();
             changed += st_set(ini, "CoopNative.ini", "emote_audio", b ? "1" : "0", key);

@@ -47,19 +47,31 @@ Luego copia el archivo .cvemote (y un .mp3/.wav opcional con el mismo
 nombre) a Win64\plugins\Emotes\ en los 3 PCs.
 
 ------------------------------------------------------------------------
-CONTROLES DEL MENU F7 EN JUEGO
+CONTROLES DEL MENU DE EMOTES EN JUEGO (MANDO Y TECLADO)
 ------------------------------------------------------------------------
-- F7              : Abrir / cerrar el menu de Emotes Custom
-- Teclas 1 a 8    : Reproducir el emote al instante (funciona NumPad!)
-- Tecla 0         : Detener el emote y la musica
-- Flechas Arriba/Abajo (o D-Pad)   : Mover el cursor >
-- Flechas Izq/Der (o D-Pad)        : Cambiar de pagina (si hay >8 emotes)
-- Boton Si / Enter / A             : Reproducir emote seleccionado
-- Moverte / esquivar / atacar      : Cancela el emote suavemente!
+MANDO (Xbox / PlayStation):
+- LB + D-Pad Abajo (L1 + Flecha Abajo) : Abrir / cerrar menu de Emotes
+- D-Pad o Stick Izquierdo Arriba/Abajo : Mover seleccion >> (pasa de pagina solo)
+- LB / RB (L1 / R1)                    : Cambiar de pagina
+- A (Equis)                            : Bailar el emote seleccionado
+- X (Cuadrado)                         : Parar el emote y la musica
+- Y (Triangulo)                        : Baile aleatorio
+- B (Circulo)                          : Cerrar menu
+- Mover el stick izquierdo             : Cancela el baile suavemente
+
+TECLADO:
+- F7                                   : Abrir / cerrar menu de Emotes
+- Teclas 1 a 8 (o NumPad)              : Reproducir el emote al instante
+- W/S o Flechas Arriba/Abajo           : Mover seleccion >>
+- Q/E o Flechas Izq/Der                : Cambiar de pagina
+- 0                                    : Detener emote y musica
+- R                                    : Baile aleatorio
+- Moverte / esquivar / atacar          : Cancela el emote suavemente!
 
 ------------------------------------------------------------------------
 AJUSTES EN seamless_coop_settings.ini ([Emotes])
 ------------------------------------------------------------------------
-  emote_menu_key = F7    (cambia la tecla, o pon "off" para desactivar)
+  emote_menu_key = F7
+  emote_gamepad_key = Gamepad_LeftShoulder+Gamepad_DPad_Down
   emote_audio = on       (musica .mp3/.wav al bailar)
   emote_volume = 70      (volumen de 0 a 100)

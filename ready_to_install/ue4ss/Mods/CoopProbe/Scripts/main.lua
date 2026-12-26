@@ -12902,24 +12902,30 @@ function MP.emoteMenuBuildText()
 
     local eKey = MP.partyKeyLabel("emote_menu_key", "F7")
     local lines = {}
-    lines[#lines + 1] = string.format("Custom Emotes  (Page %d/%d)%s", MP.emotePage, totalPages,
-        MP.emoteLocal and ("  -  Playing: " .. MP.emoteLocal.display) or "")
-    lines[#lines + 1] = ""
+    lines[#lines + 1] = string.format("===  FORTNITE EMOTES  (%d/%d)  ===", MP.emotePage, totalPages)
+    if MP.emoteLocal then
+        lines[#lines + 1] = "Now Playing: " .. MP.emoteLocal.display .. "  [♪]"
+    else
+        lines[#lines + 1] = ""
+    end
     if #list == 0 then
         lines[#lines + 1] = "No emotes found in plugins\\Emotes\\"
         lines[#lines + 1] = "Drop Fortnite .psa or .cvemote files there!"
     else
         for slot = 1, pageCount do
             local e = list[startIdx + slot - 1]
-            local mark = (slot == MP.emoteSel) and "> " or "  "
-            local tag = e.hasAudio and "  [♪]" or (e.source == "psa" and "  [PSA]" or "")
-            lines[#lines + 1] = string.format("%s[%d] %s%s", mark, slot, e.display, tag)
+            local isSel = (slot == MP.emoteSel)
+            local isCur = (MP.emoteLocal and MP.emoteLocal.id == e.id)
+            local mark = isSel and ">> " or "   "
+            local tag = e.hasAudio and "  [♪]" or ""
+            local curTag = isCur and "  *" or ""
+            lines[#lines + 1] = string.format("%s[%d] %s%s%s", mark, slot, e.display, tag, curTag)
         end
     end
     lines[#lines + 1] = ""
-    local nav = totalPages > 1 and "  |  Left/Right: Page" or ""
-    lines[#lines + 1] = "1-8: Play   |   0: Stop" .. nav
-    lines[#lines + 1] = "Yes: Play Selected   |   No / " .. eKey .. ": Close"
+    local pageHint = totalPages > 1 and "   |   LB/RB: Page" or ""
+    lines[#lines + 1] = "D-Pad/Stick: Move" .. pageHint .. "   |   A / 1-8: Play"
+    lines[#lines + 1] = "X / 0: Stop   |   Y: Random   |   B / " .. eKey .. " / LB+Down: Close"
     return table.concat(lines, "\n"), pageCount, startIdx, totalPages
 end
 
@@ -12930,8 +12936,8 @@ function MP.emoteMenuApplyText(w, text, hasItems)
         pcall(function() w[tbn]:RefleshTextBlock() end)
         pcall(function() w[tbn]:SetVisibility(4) end)
     end
-    local yesLabel = hasItems and "Play Emote" or "OK"
-    for _, b in ipairs({ { "Yes", yesLabel }, { "No", "Close" } }) do
+    local yesLabel = hasItems and "Play [A]" or "OK"
+    for _, b in ipairs({ { "Yes", yesLabel }, { "No", "Close [B]" } }) do
         local btn = try(function() return w[b[1]] end)
         if valid(btn) then
             pcall(function() btn:SetCaptionText(FText(b[2])) end)
@@ -13022,8 +13028,14 @@ function MP.emoteMenuTick(world)
             local changed = false
             for _, tok in ipairs(toks) do
                 if tok == "0" then
-                    MP.emoteMenuClose("key 0 stop")
-                    MP.emoteStopLocal("menu 0")
+                    MP.emoteMenuClose("stop")
+                    MP.emoteStopLocal("menu stop")
+                    pcall(hudNotice, "Emote stopped", 2)
+                    return
+                elseif tok == "Y" and #MP.emoteList > 0 then
+                    local pick = MP.emoteList[math.random(1, #MP.emoteList)]
+                    MP.emoteMenuClose("random")
+                    if pick then MP.emoteStartLocal(pick.id) end
                     return
                 elseif tok:match("^[1-8]$") then
                     local slot = tonumber(tok)
@@ -13034,10 +13046,25 @@ function MP.emoteMenuTick(world)
                         return
                     end
                 elseif tok == "U" and pageCount > 0 then
-                    MP.emoteSel = (MP.emoteSel > 1) and (MP.emoteSel - 1) or pageCount
+                    if MP.emoteSel > 1 then
+                        MP.emoteSel = MP.emoteSel - 1
+                    elseif totalPages > 1 then
+                        MP.emotePage = (MP.emotePage > 1) and (MP.emotePage - 1) or totalPages
+                        local _, newPc = MP.emoteMenuBuildText()
+                        MP.emoteSel = math.max(1, newPc)
+                    else
+                        MP.emoteSel = pageCount
+                    end
                     changed = true
                 elseif tok == "D" and pageCount > 0 then
-                    MP.emoteSel = (MP.emoteSel < pageCount) and (MP.emoteSel + 1) or 1
+                    if MP.emoteSel < pageCount then
+                        MP.emoteSel = MP.emoteSel + 1
+                    elseif totalPages > 1 then
+                        MP.emotePage = (MP.emotePage < totalPages) and (MP.emotePage + 1) or 1
+                        MP.emoteSel = 1
+                    else
+                        MP.emoteSel = 1
+                    end
                     changed = true
                 elseif tok == "L" and totalPages > 1 then
                     MP.emotePage = (MP.emotePage > 1) and (MP.emotePage - 1) or totalPages
