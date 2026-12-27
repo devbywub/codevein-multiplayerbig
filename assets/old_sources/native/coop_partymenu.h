@@ -1,12 +1,21 @@
-// coop_partymenu.h — Minimalistic Code Vein Lateral F10 Co-op Menu (Controller-First + Mouse/KB)
-// Resolution-scaled LEFT lateral panel (520x840 base -> ~693x1120 at 1440p).
-// Authentic Code Vein Matte Black, Warm Beige & White aesthetic: ZERO red (except HP bars), ZERO icons, minimal hairlines, no box clutter.
+// coop_partymenu.h — Minimalistic Code Vein Lateral Co-op & Mod Settings Menu (Main Menu + In-Game)
+// Resolution-scaled LEFT lateral panel (560x880 base -> ~747x1173 at 1440p) + Main Menu "MOD SETTINGS" button.
+// Authentic Code Vein Matte Black, Warm Beige & White aesthetic: ZERO red (except HP bars), ZERO icons, minimal hairlines.
 #pragma once
 
-#define PM_BASE_W 520
-#define PM_BASE_H 840
+#include "coop_settings_ui.h"
+
+#define PM_BASE_W 560
+#define PM_BASE_H 880
 #define PM_MAX_P 4
-#define PM_HIT_COUNT 9
+#define PM_HIT_COUNT 10
+
+#define TB_BASE_W 340
+#define TB_BASE_H 54
+
+#define MS_LIST_Y 110.0f
+#define MS_ROW_H  50.0f
+#define MS_VISIBLE_ROWS 11
 
 typedef struct {
     char name[64];
@@ -26,35 +35,52 @@ typedef struct {
     int can_summon;
     int diff_preset; // 0=Vanilla, 1=Balanced 3P, 2=Hard 3P, 3=Nightmare 3P, 4=Custom
     int can_diff;    // 1 if solo or host, 0 if guest
+    int on_title;    // 1 if currently on Code Vein Main Menu / Title Screen
     pm_player_t p[PM_MAX_P];
 } pm_roster_t;
 
 static volatile LONG g_pm_open = 0;
+static volatile LONG g_pm_tab = 0;          // 0 = LOBBY, 1 = MOD SETTINGS
 static volatile LONG g_pm_dirty = 1;
-static volatile LONG g_pm_focus = 0; // 0=Difficulty, 1=Volume, 2=Summon All, 3=Unstuck, 4=Close
-static volatile LONG g_pm_hover = -1;
+static volatile LONG g_pm_focus = 0;        // Lobby tab: 0=Difficulty, 1=Volume, 2=Summon, 3=Unstuck, 4=Settings, 5=Close
+static volatile LONG g_pm_hover = -1;       // Lobby tab hover
+static volatile LONG g_pm_ms_hover = -1;    // Settings tab hover: 0..10 = list visible rows, 100 = Save, 101 = Close, 200/201 = tabs
 static volatile LONG g_pm_thread_started = 0;
 static volatile HWND g_pm_game_hwnd = NULL;
-static volatile LONG g_pm_win_x = 40;
-static volatile LONG g_pm_win_y = 120;
+static volatile LONG g_pm_game_fg = 0;
+static volatile LONG g_pm_win_x = 32;
+static volatile LONG g_pm_win_y = 100;
 static volatile float g_pm_scale = 1.0f;
 static volatile LONG g_pm_diff_override = -1;
 static volatile ULONGLONG g_pm_diff_override_until = 0;
+static volatile LONG g_tb_hover = 0;
+static volatile LONG g_tb_dirty = 1;
+static volatile LONG g_tb_win_x = 40;
+static volatile LONG g_tb_win_y = 960;
+static volatile float g_tb_scale = 1.0f;
 static int g_pm_muted_prev = 25;
 
-// Hitboxes in 520x840 base coordinates (scaled dynamically by g_pm_scale for mouse hit-testing)
+// Hitboxes in 560x880 base coordinates (scaled dynamically by g_pm_scale)
 typedef struct { float x, y, w, h; } pm_rect_t;
 static const pm_rect_t g_pm_hit[PM_HIT_COUNT] = {
-    {  24, 396,  72, 92 }, // 0: Diff Prev (<)
-    {  96, 396, 328, 92 }, // 1: Diff Center (cycle)
-    { 424, 396,  72, 92 }, // 2: Diff Next (>)
-    {  24, 496, 356, 84 }, // 3: Vol Bar / drag area
-    { 380, 496, 116, 84 }, // 4: Mute toggle
-    {  24, 592, 472, 58 }, // 5: Summon All Guests
-    {  24, 654, 472, 56 }, // 6: Unstuck (F8)
-    {  24, 714, 472, 56 }, // 7: Close Menu
-    {  28, 548, 344, 24 }, // 8: Exact volume slider track (for precise drag math)
+    {  24, 388,  72, 92 }, // 0: Diff Prev (<)
+    {  96, 388, 368, 92 }, // 1: Diff Center (cycle)
+    { 464, 388,  72, 92 }, // 2: Diff Next (>)
+    {  24, 488, 392, 84 }, // 3: Vol Bar / drag area
+    { 416, 488, 120, 84 }, // 4: Mute toggle
+    {  24, 590, 512, 56 }, // 5: Summon All Guests
+    {  24, 650, 512, 54 }, // 6: Unstuck (F8)
+    {  24, 708, 512, 54 }, // 7: Mod Settings
+    {  24, 766, 512, 54 }, // 8: Close Menu
+    {  28, 538, 504, 34 }, // 9: Full-width volume track
 };
+
+static const pm_rect_t g_pm_tab_rect[2] = {
+    {  28, 60, 150, 38 },  // Tab 0: LOBBY
+    { 196, 60, 224, 38 },  // Tab 1: MOD SETTINGS
+};
+static const pm_rect_t g_ms_btn_save  = {  28, 750, 304, 56 };
+static const pm_rect_t g_ms_btn_close = { 346, 750, 186, 56 };
 
 static const WCHAR *const g_pm_diff_name[5] = {
     L"Vanilla  (1.0x)",
@@ -86,7 +112,7 @@ static void pm_write_action(const char *act) {
 
 static void pm_read_roster(pm_roster_t *r) {
     memset(r, 0, sizeof *r);
-    r->max_p = 3;
+    r->max_p = (int)(g_max_players >= 2 && g_max_players <= 4 ? g_max_players : 3);
     r->can_diff = 1;
     char p[MAX_PATH + 32];
     snprintf(p, sizeof p, "%sCoopNative.partydata", g_dir);
@@ -100,10 +126,11 @@ static void pm_read_roster(pm_roster_t *r) {
     char *ctx = NULL;
     char *hdr = strtok_s(buf, "\r\n", &ctx);
     if (!hdr) return;
-    int got = sscanf(hdr, "%d|%d|%d|%d|%d|%d|%d",
-                     &r->multi, &r->is_host, &r->count, &r->max_p, &r->can_summon, &r->diff_preset, &r->can_diff);
+    int got = sscanf(hdr, "%d|%d|%d|%d|%d|%d|%d|%d",
+                     &r->multi, &r->is_host, &r->count, &r->max_p, &r->can_summon, &r->diff_preset, &r->can_diff, &r->on_title);
     if (got < 6) r->diff_preset = 0;
     if (got < 7) r->can_diff = (!r->multi || r->is_host) ? 1 : 0;
+    if (got < 8) r->on_title = 0;
     if (r->diff_preset < 0 || r->diff_preset > 4) r->diff_preset = 0;
     if (r->max_p < 2 || r->max_p > 4) r->max_p = 3;
 
@@ -137,6 +164,184 @@ static void pm_fill_rect(void *g, void *br, float x, float y, float w, float h) 
     g_gp.FillPoly(g, br, pts, 4, 0);
 }
 
+static void pm_ms_ensure_visible(int sel) {
+    int scr = (int)g_ms_scroll;
+    // Keep section header visible right above the first item of a section when scrolling up
+    if (sel > 0 && g_ms_rows[sel - 1].is_hdr && sel - 1 < scr) scr = sel - 1;
+    if (sel < scr) scr = sel;
+    if (sel >= scr + MS_VISIBLE_ROWS) scr = sel - MS_VISIBLE_ROWS + 1;
+    if (scr < 0) scr = 0;
+    if (scr > MS_ROW_COUNT - MS_VISIBLE_ROWS) scr = MS_ROW_COUNT - MS_VISIBLE_ROWS;
+    InterlockedExchange(&g_ms_scroll, scr);
+}
+
+static void pm_ms_move(int dir) {
+    int cur = (int)g_ms_row_sel;
+    for (int step = 0; step < MS_ROW_COUNT; step++) {
+        cur = (cur + dir + MS_ROW_COUNT) % MS_ROW_COUNT;
+        if (!g_ms_rows[cur].is_hdr) {
+            InterlockedExchange(&g_ms_row_sel, cur);
+            pm_ms_ensure_visible(cur);
+            InterlockedExchange(&g_pm_dirty, 1);
+            return;
+        }
+    }
+}
+
+static void pm_switch_tab(int tab) {
+    if (tab < 0) tab = 0;
+    if (tab > 1) tab = 1;
+    if (g_ms_edit_active) ms_finish_edit(1);
+    if (tab == 1 && !g_ms_unsaved) ms_load(&g_ms_cfg);
+    InterlockedExchange(&g_pm_tab, tab);
+    InterlockedExchange(&g_pm_hover, -1);
+    InterlockedExchange(&g_pm_ms_hover, -1);
+    InterlockedExchange(&g_pm_dirty, 1);
+}
+
+static void pm_open_overlay(int start_tab) {
+    em_wheel_force_hide();
+    ms_load(&g_ms_cfg);
+    pm_roster_t r; pm_read_roster(&r);
+    InterlockedExchange(&g_pm_tab, start_tab);
+    InterlockedExchange(&g_pm_focus, r.can_diff ? 0 : 1);
+    InterlockedExchange(&g_ms_row_sel, 1);
+    InterlockedExchange(&g_ms_scroll, 0);
+    InterlockedExchange(&g_pm_hover, -1);
+    InterlockedExchange(&g_pm_ms_hover, -1);
+    InterlockedExchange(&g_pm_open, 1);
+    InterlockedExchange(&g_pm_dirty, 1);
+}
+
+static void pm_close_overlay(void) {
+    if (g_ms_edit_active) ms_finish_edit(0);
+    coop_menu_set_grace(220);
+    InterlockedExchange(&g_pm_open, 0);
+}
+
+static void pm_save_settings_now(void) {
+    if (g_ms_edit_active) ms_finish_edit(1);
+    if (ms_save_and_apply(&g_ms_cfg)) {
+        pm_write_action("reload_settings");
+    }
+    InterlockedExchange(&g_pm_dirty, 1);
+}
+
+// ---- External input hooks from gs_wndproc (keyboard typing & mouse wheel while menu is open) ----
+static int pm_is_editing_text(void) {
+    return g_pm_open && g_pm_tab == 1 && g_ms_edit_active;
+}
+
+static void pm_on_char(unsigned int ch) {
+    if (!pm_is_editing_text()) return;
+    if (ch == '\r' || ch == '\n') { ms_finish_edit(1); InterlockedExchange(&g_pm_dirty, 1); return; }
+    if (ch == 0x1B)               { ms_finish_edit(0); InterlockedExchange(&g_pm_dirty, 1); return; }
+    ms_lock();
+    int item = (int)g_ms_edit_item;
+    size_t max_len = (item == MS_IT_DISCORD_ID) ? 24 : 48;
+    size_t len = strlen(g_ms_edit_buf);
+    if (ch == '\b') {
+        if (len > 0) g_ms_edit_buf[len - 1] = 0;
+    } else if (ch == 0x16) {
+        // Ctrl+V paste from Windows clipboard (filtered to allowed ASCII characters)
+        if (OpenClipboard(NULL)) {
+            HANDLE h = GetClipboardData(CF_TEXT);
+            if (h) {
+                const char *txt = (const char *)GlobalLock(h);
+                if (txt) {
+                    for (const char *p = txt; *p && len < max_len; p++) {
+                        unsigned char c = (unsigned char)*p;
+                        if (item == MS_IT_DISCORD_ID) {
+                            if (c >= '0' && c <= '9') g_ms_edit_buf[len++] = (char)c;
+                        } else if (c >= 32 && c <= 126 && c != '=' && c != ';') {
+                            g_ms_edit_buf[len++] = (char)c;
+                        }
+                    }
+                    g_ms_edit_buf[len] = 0;
+                    GlobalUnlock(h);
+                }
+            }
+            CloseClipboard();
+        }
+    } else if (ch >= 32 && ch <= 126 && len < max_len) {
+        int ok = (item == MS_IT_DISCORD_ID) ? (ch >= '0' && ch <= '9') : (ch != '=' && ch != ';');
+        if (ok) {
+            g_ms_edit_buf[len++] = (char)ch;
+            g_ms_edit_buf[len] = 0;
+        }
+    }
+    ms_unlock();
+    InterlockedExchange(&g_pm_dirty, 1);
+}
+
+static void pm_on_keydown(UINT vk) {
+    if (!pm_is_editing_text()) return;
+    if (vk == VK_RETURN) { ms_finish_edit(1); InterlockedExchange(&g_pm_dirty, 1); }
+    else if (vk == VK_ESCAPE) { ms_finish_edit(0); InterlockedExchange(&g_pm_dirty, 1); }
+    else if (vk == VK_DELETE) {
+        ms_lock();
+        g_ms_edit_buf[0] = 0;
+        ms_unlock();
+        InterlockedExchange(&g_pm_dirty, 1);
+    }
+}
+
+static void pm_on_wheel(int delta) {
+    if (!g_pm_open || g_pm_tab != 1 || g_ms_edit_active) return;
+    int scr = (int)g_ms_scroll + (delta > 0 ? -2 : 2);
+    if (scr < 0) scr = 0;
+    if (scr > MS_ROW_COUNT - MS_VISIBLE_ROWS) scr = MS_ROW_COUNT - MS_VISIBLE_ROWS;
+    InterlockedExchange(&g_ms_scroll, scr);
+    InterlockedExchange(&g_pm_dirty, 1);
+}
+
+// ---- Main Menu Floating "MOD SETTINGS" Trigger Rendering ----
+static void tb_render(HDC memdc, int w_px, int h_px, float s) {
+    void *g = NULL;
+    if (g_gp.FromHDC(memdc, &g) != 0 || !g) return;
+    g_gp.SetSmooth(g, 4);
+    g_gp.SetTextHint(g, 4);
+    g_gp.Clear(g, 0x00000000u);
+
+    int hov = (int)g_tb_hover;
+    void *ff_ui = NULL, *f_lbl = NULL, *f_key = NULL, *sf_l = NULL, *sf_r = NULL;
+    if (g_gp.CreateFF(L"Segoe UI", NULL, &ff_ui) != 0) g_gp.CreateFF(L"Arial", NULL, &ff_ui);
+    if (ff_ui) {
+        g_gp.CreateFont(ff_ui, 19.0f * s, 1, 2, &f_lbl);
+        g_gp.CreateFont(ff_ui, 13.5f * s, 0, 2, &f_key);
+    }
+    g_gp.CreateSF(0, 0, &sf_l); if (sf_l) { g_gp.SetSFAlign(sf_l, 0); g_gp.SetSFLineAlign(sf_l, 1); }
+    g_gp.CreateSF(0, 0, &sf_r); if (sf_r) { g_gp.SetSFAlign(sf_r, 2); g_gp.SetSFLineAlign(sf_r, 1); }
+
+    void *br_bg = NULL, *br_bar = NULL, *br_line = NULL, *br_txt = NULL, *br_key = NULL;
+    g_gp.CreateBrush(hov ? 0xEC1B1916u : 0xD609090Au, &br_bg);
+    g_gp.CreateBrush(hov ? 0xFFF5F1E8u : 0xFFD8CBB4u, &br_bar);
+    g_gp.CreateBrush(0x66A69C8Cu, &br_line);
+    g_gp.CreateBrush(hov ? 0xFFF5F1E8u : 0xFFD8CBB4u, &br_txt);
+    g_gp.CreateBrush(hov ? 0xFFD8CBB4u : 0xB8A69C8Cu, &br_key);
+
+    float W = (float)w_px, H = (float)h_px;
+    pm_fill_rect(g, br_bg, 0, 0, W, H);
+    pm_fill_rect(g, br_bar, 0, 0, 3.5f * s, H);
+    pm_fill_rect(g, br_line, 0, 0, W, 1.0f * s);
+    pm_fill_rect(g, br_line, 0, H - 1.0f * s, W, 1.0f * s);
+
+    gp_rectf_t r_l = { 18.0f * s, 0, W - 148.0f * s, H };
+    gp_rectf_t r_k = { W - 142.0f * s, 0, 126.0f * s, H };
+    if (f_lbl) g_gp.DrawStr(g, L"MOD SETTINGS", -1, f_lbl, &r_l, sf_l, br_txt);
+    if (f_key) g_gp.DrawStr(g, L"F10  \x00B7  LB+\x25B2", -1, f_key, &r_k, sf_r, br_key);
+
+    void *brs[] = { br_bg, br_bar, br_line, br_txt, br_key };
+    for (size_t i = 0; i < sizeof(brs)/sizeof(brs[0]); i++) if (brs[i]) g_gp.DelBrush(brs[i]);
+    if (sf_l) g_gp.DelSF(sf_l);
+    if (sf_r) g_gp.DelSF(sf_r);
+    if (f_lbl) g_gp.DelFont(f_lbl);
+    if (f_key) g_gp.DelFont(f_key);
+    if (ff_ui) g_gp.DelFF(ff_ui);
+    g_gp.DelGfx(g);
+}
+
+// ---- Main Lateral Menu Rendering (LOBBY tab + MOD SETTINGS tab) ----
 static void pm_render(HDC memdc, const pm_roster_t *r, int w_px, int h_px, float s) {
     void *g = NULL;
     if (g_gp.FromHDC(memdc, &g) != 0 || !g) return;
@@ -144,46 +349,50 @@ static void pm_render(HDC memdc, const pm_roster_t *r, int w_px, int h_px, float
     g_gp.SetTextHint(g, 4);
     g_gp.Clear(g, 0x00000000u);
 
+    int tab = (int)g_pm_tab;
     int foc = (int)g_pm_focus;
     int hov = (int)g_pm_hover;
+    int mhov = (int)g_pm_ms_hover;
     int vol = (int)g_em_volume;
     if (vol < 0) vol = 0; if (vol > 100) vol = 100;
     int dp = r->diff_preset;
     if (dp < 0 || dp > 4) dp = 0;
 
-    // Resolution-scaled UnitPixel fonts (large, ultra-clean, zero squinting at 1080p/1440p/4K)
     void *ff_serif = NULL, *ff_ui = NULL;
-    void *f_title = NULL, *f_sec = NULL, *f_row = NULL, *f_val = NULL, *f_sub = NULL, *f_hint = NULL;
-    void *sf_l = NULL, *sf_r = NULL, *sf_c = NULL;
+    void *f_title = NULL, *f_sec = NULL, *f_row = NULL, *f_val = NULL, *f_sub = NULL, *f_hint = NULL, *f_srow = NULL;
+    void *sf_l = NULL, *sf_r = NULL, *sf_c = NULL, *sf_wrap = NULL;
     if (g_gp.CreateFF(L"Georgia", NULL, &ff_serif) != 0) g_gp.CreateFF(L"Times New Roman", NULL, &ff_serif);
     if (g_gp.CreateFF(L"Segoe UI", NULL, &ff_ui) != 0) g_gp.CreateFF(L"Arial", NULL, &ff_ui);
-    if (ff_serif) g_gp.CreateFont(ff_serif, 29.0f * s, 0, 2, &f_title);
-    else if (ff_ui) g_gp.CreateFont(ff_ui, 29.0f * s, 1, 2, &f_title);
+    if (ff_serif) g_gp.CreateFont(ff_serif, 28.0f * s, 0, 2, &f_title);
+    else if (ff_ui) g_gp.CreateFont(ff_ui, 28.0f * s, 1, 2, &f_title);
     if (ff_ui) {
-        g_gp.CreateFont(ff_ui, 14.5f * s, 1, 2, &f_sec);
-        g_gp.CreateFont(ff_ui, 21.5f * s, 1, 2, &f_row);
-        g_gp.CreateFont(ff_ui, 23.0f * s, 1, 2, &f_val);
-        g_gp.CreateFont(ff_ui, 16.0f * s, 0, 2, &f_sub);
-        g_gp.CreateFont(ff_ui, 14.0f * s, 0, 2, &f_hint);
+        g_gp.CreateFont(ff_ui, 14.0f * s, 1, 2, &f_sec);
+        g_gp.CreateFont(ff_ui, 20.5f * s, 1, 2, &f_row);
+        g_gp.CreateFont(ff_ui, 18.5f * s, 0, 2, &f_srow);
+        g_gp.CreateFont(ff_ui, 22.0f * s, 1, 2, &f_val);
+        g_gp.CreateFont(ff_ui, 15.5f * s, 0, 2, &f_sub);
+        g_gp.CreateFont(ff_ui, 13.5f * s, 0, 2, &f_hint);
     }
     g_gp.CreateSF(0, 0, &sf_l); if (sf_l) { g_gp.SetSFAlign(sf_l, 0); g_gp.SetSFLineAlign(sf_l, 1); }
     g_gp.CreateSF(0, 0, &sf_r); if (sf_r) { g_gp.SetSFAlign(sf_r, 2); g_gp.SetSFLineAlign(sf_r, 1); }
     g_gp.CreateSF(0, 0, &sf_c); if (sf_c) { g_gp.SetSFAlign(sf_c, 1); g_gp.SetSFLineAlign(sf_c, 1); }
+    g_gp.CreateSF(0, 0, &sf_wrap); if (sf_wrap) { g_gp.SetSFAlign(sf_wrap, 0); g_gp.SetSFLineAlign(sf_wrap, 0); }
 
     // Authentic Minimalistic Code Vein Palette: Matte Black, Warm Parchment Beige, Crisp White (ONLY HP bars use red!)
-    void *br_bg = NULL, *br_sel = NULL, *br_track = NULL;
+    void *br_bg = NULL, *br_sel = NULL, *br_sel2 = NULL, *br_track = NULL;
     void *br_white = NULL, *br_beige = NULL, *br_muted = NULL, *br_dim = NULL, *br_line = NULL, *br_edge = NULL;
     void *br_hp = NULL, *br_hp_low = NULL, *br_hp_crit = NULL;
-    g_gp.CreateBrush(0xEA09090Au, &br_bg);       // Deep matte translucent ink-black
-    g_gp.CreateBrush(0x28D8CBB4u, &br_sel);      // Subtle warm-beige selection wash (no boxes!)
-    g_gp.CreateBrush(0xDD1A1917u, &br_track);    // Dark neutral bar track
-    g_gp.CreateBrush(0xFFF5F1E8u, &br_white);    // Crisp warm off-white
-    g_gp.CreateBrush(0xFFD8CBB4u, &br_beige);    // Code Vein warm parchment beige
-    g_gp.CreateBrush(0xC8A69C8Cu, &br_muted);    // Soft stone beige
-    g_gp.CreateBrush(0x787E7668u, &br_dim);      // Subtle muted disabled text
-    g_gp.CreateBrush(0x5A968A76u, &br_line);     // 1px hairline divider
-    g_gp.CreateBrush(0xA8C8B99Eu, &br_edge);     // Subtle outer edge line
-    g_gp.CreateBrush(0xECC02634u, &br_hp);       // HP bar crimson (only red element)
+    g_gp.CreateBrush(0xEE09090Au, &br_bg);
+    g_gp.CreateBrush(0x2AD8CBB4u, &br_sel);
+    g_gp.CreateBrush(0x42D8CBB4u, &br_sel2);
+    g_gp.CreateBrush(0xDD1A1917u, &br_track);
+    g_gp.CreateBrush(0xFFF5F1E8u, &br_white);
+    g_gp.CreateBrush(0xFFD8CBB4u, &br_beige);
+    g_gp.CreateBrush(0xC8A69C8Cu, &br_muted);
+    g_gp.CreateBrush(0x787E7668u, &br_dim);
+    g_gp.CreateBrush(0x5A968A76u, &br_line);
+    g_gp.CreateBrush(0xA8C8B99Eu, &br_edge);
+    g_gp.CreateBrush(0xECC02634u, &br_hp);
     g_gp.CreateBrush(0xECDC8A24u, &br_hp_low);
     g_gp.CreateBrush(0xF5F02838u, &br_hp_crit);
 
@@ -191,163 +400,280 @@ static void pm_render(HDC memdc, const pm_roster_t *r, int w_px, int h_px, float
     float pad = 28.0f * s;
     float iw = W - pad * 2.0f;
 
-    // Single clean matte-black lateral surface + subtle top/bottom/right beige hairlines (zero nested borders, zero icons)
+    // Single clean matte-black lateral surface + subtle top/bottom/right beige hairlines
     pm_fill_rect(g, br_bg, 0, 0, W, H);
     pm_fill_rect(g, br_edge, 0, 0, W, 1.5f * s);
     pm_fill_rect(g, br_edge, 0, H - 1.5f * s, W, 1.5f * s);
     pm_fill_rect(g, br_edge, W - 2.0f * s, 0, 2.0f * s, H);
 
-    // ---- Header (Minimalist typography only — no icons, no badge box) ----
-    gp_rectf_t r_tit = { pad, 22.0f * s, 300.0f * s, 38.0f * s };
-    if (f_title) g_gp.DrawStr(g, L"CO-OP LOBBY", -1, f_title, &r_tit, sf_l, br_white);
+    // ---- Header ----
+    gp_rectf_t r_tit = { pad, 18.0f * s, 320.0f * s, 38.0f * s };
+    if (f_title) g_gp.DrawStr(g, (tab == 1) ? L"MOD SETTINGS" : L"CO-OP LOBBY", -1, f_title, &r_tit, sf_l, br_white);
 
     WCHAR wst[64];
-    if (r->multi) swprintf(wst, 64, L"%s   %d / %d", r->is_host ? L"HOST" : L"GUEST", r->count, r->max_p);
+    if (r->on_title) wcscpy(wst, L"MAIN MENU");
+    else if (r->multi) swprintf(wst, 64, L"%s   %d / %d", r->is_host ? L"HOST" : L"GUEST", r->count, r->max_p);
     else swprintf(wst, 64, L"SOLO   (MAX %dP)", r->max_p);
-    gp_rectf_t r_st = { W - pad - 200.0f * s, 26.0f * s, 200.0f * s, 32.0f * s };
+    gp_rectf_t r_st = { W - pad - 200.0f * s, 22.0f * s, 200.0f * s, 32.0f * s };
     if (f_sec) g_gp.DrawStr(g, wst, -1, f_sec, &r_st, sf_r, br_beige);
 
-    gp_rectf_t r_sub = { pad, 62.0f * s, iw, 24.0f * s };
-    const WCHAR *sub_txt = r->multi
-        ? (r->is_host ? L"Seamless 3-Player Session  \x00B7  Hosting" : L"Seamless 3-Player Session  \x00B7  Connected")
-        : L"Send a Distress Signal to host, or Search to join";
-    if (f_sub) g_gp.DrawStr(g, sub_txt, -1, f_sub, &r_sub, sf_l, br_muted);
+    // ---- Minimal Tab Strip (LOBBY | MOD SETTINGS) ----
+    {
+        int t0_h = (mhov == 200);
+        int t1_h = (mhov == 201);
+        gp_rectf_t rt0 = { g_pm_tab_rect[0].x * s, g_pm_tab_rect[0].y * s, g_pm_tab_rect[0].w * s, g_pm_tab_rect[0].h * s };
+        gp_rectf_t rt1 = { g_pm_tab_rect[1].x * s, g_pm_tab_rect[1].y * s, g_pm_tab_rect[1].w * s, g_pm_tab_rect[1].h * s };
+        gp_rectf_t rth = { W - pad - 120.0f * s, 62.0f * s, 120.0f * s, 34.0f * s };
+        if (f_sec) {
+            g_gp.DrawStr(g, L"LOBBY", -1, f_sec, &rt0, sf_l, (tab == 0 || t0_h) ? br_white : br_muted);
+            g_gp.DrawStr(g, g_ms_unsaved ? L"MOD SETTINGS *" : L"MOD SETTINGS", -1, f_sec, &rt1, sf_l, (tab == 1 || t1_h) ? br_white : br_muted);
+        }
+        if (f_hint) g_gp.DrawStr(g, L"LB / RB", -1, f_hint, &rth, sf_r, br_dim);
+        if (tab == 0) pm_fill_rect(g, br_beige, g_pm_tab_rect[0].x * s, 96.5f * s, 96.0f * s, 2.5f * s);
+        else          pm_fill_rect(g, br_beige, g_pm_tab_rect[1].x * s, 96.5f * s, 148.0f * s, 2.5f * s);
+    }
+    pm_fill_rect(g, br_edge, pad, 99.0f * s, iw, 1.2f * s);
 
-    pm_fill_rect(g, br_edge, pad, 96.0f * s, iw, 1.2f * s);
+    if (tab == 0) {
+        // ============================================================
+        // TAB 0: CO-OP LOBBY
+        // ============================================================
+        gp_rectf_t r_slbl = { pad, 110.0f * s, iw, 22.0f * s };
+        if (f_sec) g_gp.DrawStr(g, L"PARTY", -1, f_sec, &r_slbl, sf_l, br_beige);
 
-    // ---- Squad Roster (3 borderless rows separated by hairlines; HP bars stay crimson) ----
-    gp_rectf_t r_slbl = { pad, 108.0f * s, iw, 22.0f * s };
-    if (f_sec) g_gp.DrawStr(g, L"PARTY", -1, f_sec, &r_slbl, sf_l, br_beige);
+        int slots = r->multi ? r->max_p : 1;
+        if (slots > 3) slots = 3;
+        float ry = 140.0f * s;
+        for (int i = 0; i < slots; i++) {
+            if (i < r->count) {
+                const pm_player_t *pl = &r->p[i];
+                char nline[96];
+                snprintf(nline, sizeof nline, "%s%s", pl->name, pl->is_local ? "  (You)" : "");
+                WCHAR wn[96]; emw_to_wide(nline, wn, 96);
+                gp_rectf_t r_n = { pad, ry, iw - 170.0f * s, 30.0f * s };
+                if (f_row) g_gp.DrawStr(g, wn, -1, f_row, &r_n, sf_l, br_white);
 
-    int slots = r->multi ? r->max_p : 1;
-    if (slots > 3) slots = 3;
-    float ry = 138.0f * s;
-    for (int i = 0; i < slots; i++) {
-        if (i < r->count) {
-            const pm_player_t *pl = &r->p[i];
-            char nline[96];
-            snprintf(nline, sizeof nline, "%s%s", pl->name, pl->is_local ? "  (You)" : "");
-            WCHAR wn[96]; emw_to_wide(nline, wn, 96);
-            gp_rectf_t r_n = { pad, ry, iw - 170.0f * s, 30.0f * s };
-            if (f_row) g_gp.DrawStr(g, wn, -1, f_row, &r_n, sf_l, br_white);
+                WCHAR wmeta[64];
+                if (!pl->is_local && pl->ping > 0) swprintf(wmeta, 64, L"%s  \x00B7  %d ms", pl->is_host ? L"HOST" : L"GUEST", pl->ping);
+                else swprintf(wmeta, 64, L"%s", pl->is_host ? L"HOST" : L"GUEST");
+                gp_rectf_t r_m = { W - pad - 170.0f * s, ry + 4.0f * s, 170.0f * s, 24.0f * s };
+                if (f_sec) g_gp.DrawStr(g, wmeta, -1, f_sec, &r_m, sf_r, pl->is_host ? br_beige : br_muted);
 
-            WCHAR wmeta[64];
-            if (!pl->is_local && pl->ping > 0) swprintf(wmeta, 64, L"%s  \x00B7  %d ms", pl->is_host ? L"HOST" : L"GUEST", pl->ping);
-            else swprintf(wmeta, 64, L"%s", pl->is_host ? L"HOST" : L"GUEST");
-            gp_rectf_t r_m = { W - pad - 170.0f * s, ry + 4.0f * s, 170.0f * s, 24.0f * s };
-            if (f_sec) g_gp.DrawStr(g, wmeta, -1, f_sec, &r_m, sf_r, pl->is_host ? br_beige : br_muted);
-
-            // Clean slim HP bar + numeric readout
-            float hbw = iw - 132.0f * s;
-            float hby = ry + 40.0f * s;
-            pm_fill_rect(g, br_track, pad, hby, hbw, 9.0f * s);
-            if (pl->max_hp > 0 && pl->hp > 0 && pl->state != 2) {
-                float pct = (float)pl->hp / (float)pl->max_hp;
-                if (pct > 1.0f) pct = 1.0f;
-                void *hbr = (pct < 0.15f) ? br_hp_crit : (pct < 0.35f ? br_hp_low : br_hp);
-                pm_fill_rect(g, hbr, pad, hby, hbw * pct, 9.0f * s);
+                float hbw = iw - 132.0f * s;
+                float hby = ry + 40.0f * s;
+                pm_fill_rect(g, br_track, pad, hby, hbw, 9.0f * s);
+                if (pl->max_hp > 0 && pl->hp > 0 && pl->state != 2) {
+                    float pct = (float)pl->hp / (float)pl->max_hp;
+                    if (pct > 1.0f) pct = 1.0f;
+                    void *hbr = (pct < 0.15f) ? br_hp_crit : (pct < 0.35f ? br_hp_low : br_hp);
+                    pm_fill_rect(g, hbr, pad, hby, hbw * pct, 9.0f * s);
+                }
+                WCHAR whp[48];
+                if (pl->state == 1) wcscpy(whp, L"DYING");
+                else if (pl->state == 2) wcscpy(whp, L"SPECTATING");
+                else if (pl->max_hp > 0) swprintf(whp, 48, L"%d / %d", pl->hp, pl->max_hp);
+                else wcscpy(whp, L"READY");
+                gp_rectf_t r_hp = { pad + hbw + 8.0f * s, ry + 32.0f * s, 124.0f * s, 24.0f * s };
+                if (f_sub) g_gp.DrawStr(g, whp, -1, f_sub, &r_hp, sf_r, pl->state == 1 ? br_hp_crit : br_beige);
+            } else {
+                WCHAR wwait[64];
+                if (r->on_title) wcscpy(wwait, L"Load a save to start or join a co-op session");
+                else swprintf(wwait, 64, L"Slot %d  \x2014  Waiting for player", i + 1);
+                gp_rectf_t r_w = { pad, ry + 14.0f * s, iw, 30.0f * s };
+                if (f_sub) g_gp.DrawStr(g, wwait, -1, f_sub, &r_w, sf_l, br_dim);
             }
-            WCHAR whp[48];
-            if (pl->state == 1) wcscpy(whp, L"DYING");
-            else if (pl->state == 2) wcscpy(whp, L"SPECTATING");
-            else if (pl->max_hp > 0) swprintf(whp, 48, L"%d / %d", pl->hp, pl->max_hp);
-            else wcscpy(whp, L"READY");
-            gp_rectf_t r_hp = { pad + hbw + 8.0f * s, ry + 32.0f * s, 124.0f * s, 24.0f * s };
-            if (f_sub) g_gp.DrawStr(g, whp, -1, f_sub, &r_hp, sf_r, pl->state == 1 ? br_hp_crit : br_beige);
+            ry += 72.0f * s;
+            if (i + 1 < slots) pm_fill_rect(g, br_line, pad, ry - 8.0f * s, iw, 1.0f * s);
+        }
+
+        pm_fill_rect(g, br_line, pad, 374.0f * s, iw, 1.0f * s);
+
+        // Row 0: BOSS & ENEMY DIFFICULTY
+        int f0 = (foc == 0) || (hov >= 0 && hov <= 2);
+        int d_en = r->can_diff;
+        float y0 = 388.0f * s, h0 = 92.0f * s;
+        if (f0) {
+            pm_fill_rect(g, br_sel, 0, y0, W, h0);
+            pm_fill_rect(g, br_beige, 0, y0, 4.0f * s, h0);
+        }
+        gp_rectf_t r_dl = { pad, y0 + 8.0f * s, 280.0f * s, 22.0f * s };
+        gp_rectf_t r_dr = { W - pad - 180.0f * s, y0 + 8.0f * s, 180.0f * s, 22.0f * s };
+        if (f_sec) g_gp.DrawStr(g, L"BOSS DIFFICULTY", -1, f_sec, &r_dl, sf_l, f0 ? br_white : br_beige);
+        if (f_sec) g_gp.DrawStr(g, d_en ? L"HOST" : L"HOST ONLY", -1, f_sec, &r_dr, sf_r, br_muted);
+
+        gp_rectf_t r_daL = { pad, y0 + 32.0f * s, 44.0f * s, 32.0f * s };
+        gp_rectf_t r_daR = { W - pad - 44.0f * s, y0 + 32.0f * s, 44.0f * s, 32.0f * s };
+        gp_rectf_t r_dv  = { pad + 44.0f * s, y0 + 30.0f * s, iw - 88.0f * s, 34.0f * s };
+        gp_rectf_t r_dd  = { pad, y0 + 64.0f * s, iw, 22.0f * s };
+        if (d_en && f_val) {
+            g_gp.DrawStr(g, L"\x2039", -1, f_val, &r_daL, sf_l, (hov == 0 || f0) ? br_white : br_muted);
+            g_gp.DrawStr(g, L"\x203A", -1, f_val, &r_daR, sf_r, (hov == 2 || f0) ? br_white : br_muted);
+        }
+        if (f_val) g_gp.DrawStr(g, g_pm_diff_name[dp], -1, f_val, &r_dv, sf_c, d_en ? (f0 ? br_white : br_beige) : br_dim);
+        if (f_sub) g_gp.DrawStr(g, g_pm_diff_desc[dp], -1, f_sub, &r_dd, sf_c, br_muted);
+
+        // Row 1: AUDIO VOLUME
+        int f1 = (foc == 1) || (hov == 3 || hov == 4);
+        float y1 = 488.0f * s, h1 = 84.0f * s;
+        if (f1) {
+            pm_fill_rect(g, br_sel, 0, y1, W, h1);
+            pm_fill_rect(g, br_beige, 0, y1, 4.0f * s, h1);
+        }
+        gp_rectf_t r_vl = { pad, y1 + 10.0f * s, 240.0f * s, 24.0f * s };
+        if (f_sec) g_gp.DrawStr(g, L"AUDIO VOLUME", -1, f_sec, &r_vl, sf_l, f1 ? br_white : br_beige);
+
+        WCHAR wvol[48];
+        if (vol == 0) wcscpy(wvol, L"MUTED   [X]");
+        else swprintf(wvol, 48, L"%d%%   \x00B7   MUTE [X]", vol);
+        gp_rectf_t r_vr = { W - pad - 210.0f * s, y1 + 10.0f * s, 210.0f * s, 24.0f * s };
+        if (f_sub) g_gp.DrawStr(g, wvol, -1, f_sub, &r_vr, sf_r, (hov == 4 || vol == 0) ? br_white : br_beige);
+
+        float vbx = pad, vby = y1 + 52.0f * s, vbw = iw, vbh = 8.0f * s;
+        pm_fill_rect(g, br_track, vbx, vby, vbw, vbh);
+        if (vol > 0) {
+            float fw = vbw * ((float)vol / 100.0f);
+            pm_fill_rect(g, f1 ? br_white : br_beige, vbx, vby, fw, vbh);
+        }
+
+        pm_fill_rect(g, br_line, pad, 582.0f * s, iw, 1.0f * s);
+
+        // Rows 2..5: Action List
+        struct { const WCHAR *lbl; const WCHAR *sub; int en; int idx; float y; float h; } acts[4] = {
+            { L"Summon All Guests", r->can_summon ? L"HOST" : L"HOST WITH GUESTS", r->can_summon, 2, 590.0f * s, 56.0f * s },
+            { L"Unstuck",           L"F8",                                         r->multi,      3, 650.0f * s, 54.0f * s },
+            { L"Mod Settings",      L"RB",                                         1,             4, 708.0f * s, 54.0f * s },
+            { L"Close Menu",        L"B / F10",                                    1,             5, 766.0f * s, 54.0f * s },
+        };
+        for (int i = 0; i < 4; i++) {
+            int is_f = (foc == acts[i].idx) || (hov == 5 + i);
+            if (is_f) {
+                pm_fill_rect(g, br_sel, 0, acts[i].y, W, acts[i].h);
+                pm_fill_rect(g, br_beige, 0, acts[i].y, 4.0f * s, acts[i].h);
+            }
+            gp_rectf_t ra = { pad, acts[i].y, iw - 170.0f * s, acts[i].h };
+            gp_rectf_t rs = { W - pad - 170.0f * s, acts[i].y, 170.0f * s, acts[i].h };
+            void *col = !acts[i].en ? br_dim : (is_f ? br_white : br_beige);
+            if (f_row) g_gp.DrawStr(g, acts[i].lbl, -1, f_row, &ra, sf_l, col);
+            if (f_sec) g_gp.DrawStr(g, acts[i].sub, -1, f_sec, &rs, sf_r, is_f ? br_beige : br_dim);
+        }
+
+        pm_fill_rect(g, br_line, pad, H - 50.0f * s, iw, 1.0f * s);
+        gp_rectf_t r_ft = { pad, H - 44.0f * s, iw, 34.0f * s };
+        if (f_hint) g_gp.DrawStr(g, L"\x25B2\x25BC Move   \x00B7   \x25C4\x25BA Adjust   \x00B7   A Select   \x00B7   LB/RB Tab   \x00B7   B Close",
+                                 -1, f_hint, &r_ft, sf_c, br_muted);
+    } else {
+        // ============================================================
+        // TAB 1: MOD SETTINGS (Scrollable, Live Apply)
+        // ============================================================
+        int sel = (int)g_ms_row_sel;
+        int scr = (int)g_ms_scroll;
+        if (scr < 0) scr = 0;
+        if (scr > MS_ROW_COUNT - MS_VISIBLE_ROWS) scr = MS_ROW_COUNT - MS_VISIBLE_ROWS;
+
+        for (int vi = 0; vi < MS_VISIBLE_ROWS; vi++) {
+            int ri = scr + vi;
+            if (ri >= MS_ROW_COUNT) break;
+            const ms_row_t *row = &g_ms_rows[ri];
+            float ry = (MS_LIST_Y + vi * MS_ROW_H) * s;
+            float rh = MS_ROW_H * s;
+
+            if (row->is_hdr) {
+                gp_rectf_t rhdr = { pad, ry + 14.0f * s, iw - 12.0f * s, rh - 16.0f * s };
+                if (f_sec) g_gp.DrawStr(g, row->label, -1, f_sec, &rhdr, sf_l, br_beige);
+                pm_fill_rect(g, br_line, pad, ry + rh - 2.0f * s, iw - 12.0f * s, 1.0f * s);
+                continue;
+            }
+
+            int is_sel = (ri == sel) || (mhov == vi);
+            int is_ed  = g_ms_edit_active && (g_ms_edit_item == row->item_id);
+            int is_txt = (row->item_id == MS_IT_PASSWORD || row->item_id == MS_IT_DISCORD_ID);
+
+            if (is_ed) {
+                pm_fill_rect(g, br_sel2, 0, ry, W - 10.0f * s, rh);
+                pm_fill_rect(g, br_white, 0, ry, 4.5f * s, rh);
+            } else if (is_sel) {
+                pm_fill_rect(g, br_sel, 0, ry, W - 10.0f * s, rh);
+                pm_fill_rect(g, br_beige, 0, ry, 4.0f * s, rh);
+            }
+
+            gp_rectf_t r_lbl = { pad, ry, 250.0f * s, rh };
+            if (f_srow) g_gp.DrawStr(g, row->label, -1, f_srow, &r_lbl, sf_l, (is_sel || is_ed) ? br_white : br_beige);
+
+            WCHAR wval[96];
+            ms_format_value(&g_ms_cfg, row->item_id, wval, 96);
+
+            if (is_txt) {
+                gp_rectf_t r_tv = { 280.0f * s, ry, 240.0f * s, rh };
+                void *vcol = is_ed ? br_white : (is_sel ? br_white : br_muted);
+                if (f_srow) g_gp.DrawStr(g, wval, -1, f_srow, &r_tv, sf_r, vcol);
+                if (is_ed) pm_fill_rect(g, br_white, 286.0f * s, ry + rh - 6.0f * s, 234.0f * s, 1.5f * s);
+            } else {
+                gp_rectf_t r_aL = { 284.0f * s, ry, 28.0f * s, rh };
+                gp_rectf_t r_v  = { 312.0f * s, ry, 180.0f * s, rh };
+                gp_rectf_t r_aR = { 492.0f * s, ry, 28.0f * s, rh };
+                if (f_row) {
+                    g_gp.DrawStr(g, L"\x2039", -1, f_row, &r_aL, sf_c, is_sel ? br_white : br_dim);
+                    g_gp.DrawStr(g, L"\x203A", -1, f_row, &r_aR, sf_c, is_sel ? br_white : br_dim);
+                }
+                if (f_srow) g_gp.DrawStr(g, wval, -1, f_srow, &r_v, sf_c, is_sel ? br_white : br_beige);
+            }
+        }
+
+        // Minimal scrollbar on right edge
+        float sbx = W - 14.0f * s, sby = (MS_LIST_Y + 6.0f) * s, sbh = (MS_VISIBLE_ROWS * MS_ROW_H - 12.0f) * s;
+        pm_fill_rect(g, br_track, sbx, sby, 3.5f * s, sbh);
+        float thumb_h = sbh * ((float)MS_VISIBLE_ROWS / (float)MS_ROW_COUNT);
+        float thumb_y = sby + (sbh - thumb_h) * ((float)scr / (float)(MS_ROW_COUNT - MS_VISIBLE_ROWS));
+        pm_fill_rect(g, br_beige, sbx, thumb_y, 3.5f * s, thumb_h);
+
+        // ---- Pinned Description & Live Status Area ----
+        pm_fill_rect(g, br_line, pad, 666.0f * s, iw, 1.0f * s);
+        const WCHAR *desc = (sel >= 0 && sel < MS_ROW_COUNT) ? g_ms_rows[sel].desc : L"";
+        if (g_ms_edit_active) desc = L"Typing with keyboard  \x00B7  Enter Confirm  \x00B7  Esc Cancel  \x00B7  Ctrl+V Paste";
+        gp_rectf_t r_desc = { pad, 674.0f * s, iw, 42.0f * s };
+        if (f_sub) g_gp.DrawStr(g, desc, -1, f_sub, &r_desc, sf_wrap, g_ms_edit_active ? br_white : br_muted);
+
+        // Status banner or unsaved hint
+        WCHAR st_msg[128] = L"";
+        if (g_ms_status_until && GetTickCount64() < g_ms_status_until) {
+            ms_lock(); wcsncpy(st_msg, g_ms_status, 127); st_msg[127] = 0; ms_unlock();
+        } else if (g_ms_unsaved) {
+            wcscpy(st_msg, L"Unsaved changes  \x00B7  Press Save & Apply  (Y)");
         } else {
-            WCHAR wwait[64]; swprintf(wwait, 64, L"Slot %d  \x2014  Waiting for player", i + 1);
-            gp_rectf_t r_w = { pad, ry + 14.0f * s, iw, 30.0f * s };
-            if (f_sub) g_gp.DrawStr(g, wwait, -1, f_sub, &r_w, sf_l, br_dim);
+            wcscpy(st_msg, L"Changes save to seamless_coop_settings.ini and apply live");
         }
-        ry += 72.0f * s;
-        if (i + 1 < slots) pm_fill_rect(g, br_line, pad, ry - 8.0f * s, iw, 1.0f * s);
+        gp_rectf_t r_msg = { pad, 718.0f * s, iw, 24.0f * s };
+        if (f_hint) g_gp.DrawStr(g, st_msg, -1, f_hint, &r_msg, sf_l, (g_ms_unsaved || GetTickCount64() < g_ms_status_until) ? br_beige : br_dim);
+
+        // ---- Pinned Action Bar: SAVE & APPLY  |  CLOSE ----
+        int h_save  = (mhov == 100);
+        int h_close = (mhov == 101);
+        float sy = g_ms_btn_save.y * s, sh = g_ms_btn_save.h * s;
+        pm_fill_rect(g, (h_save || g_ms_unsaved) ? br_sel2 : br_sel, g_ms_btn_save.x * s, sy, g_ms_btn_save.w * s, sh);
+        pm_fill_rect(g, (h_save || g_ms_unsaved) ? br_white : br_beige, g_ms_btn_save.x * s, sy, 4.0f * s, sh);
+        gp_rectf_t r_bs = { g_ms_btn_save.x * s, sy, g_ms_btn_save.w * s, sh };
+        if (f_row) g_gp.DrawStr(g, L"SAVE & APPLY   [Y]", -1, f_row, &r_bs, sf_c, (h_save || g_ms_unsaved) ? br_white : br_beige);
+
+        pm_fill_rect(g, h_close ? br_sel : br_track, g_ms_btn_close.x * s, sy, g_ms_btn_close.w * s, sh);
+        pm_fill_rect(g, br_line, g_ms_btn_close.x * s, sy, g_ms_btn_close.w * s, 1.0f * s);
+        pm_fill_rect(g, br_line, g_ms_btn_close.x * s, sy + sh - 1.0f * s, g_ms_btn_close.w * s, 1.0f * s);
+        gp_rectf_t r_bc = { g_ms_btn_close.x * s, sy, g_ms_btn_close.w * s, sh };
+        if (f_row) g_gp.DrawStr(g, L"CLOSE   [B]", -1, f_row, &r_bc, sf_c, h_close ? br_white : br_muted);
+
+        pm_fill_rect(g, br_line, pad, H - 50.0f * s, iw, 1.0f * s);
+        gp_rectf_t r_ft = { pad, H - 44.0f * s, iw, 34.0f * s };
+        if (f_hint) g_gp.DrawStr(g, L"\x25B2\x25BC Move   \x00B7   \x25C4\x25BA Change   \x00B7   A Edit/Toggle   \x00B7   Y Save   \x00B7   B Close",
+                                 -1, f_hint, &r_ft, sf_c, br_muted);
     }
-
-    // Hairline divider before controls
-    pm_fill_rect(g, br_line, pad, 382.0f * s, iw, 1.0f * s);
-
-    // ---- Row 0: BOSS & ENEMY DIFFICULTY (Borderless lateral row with clean beige focus band) ----
-    int f0 = (foc == 0) || (hov >= 0 && hov <= 2);
-    int d_en = r->can_diff;
-    float y0 = 396.0f * s, h0 = 92.0f * s;
-    if (f0) {
-        pm_fill_rect(g, br_sel, 0, y0, W, h0);
-        pm_fill_rect(g, br_beige, 0, y0, 4.0f * s, h0);
-    }
-    gp_rectf_t r_dl = { pad, y0 + 8.0f * s, 280.0f * s, 22.0f * s };
-    gp_rectf_t r_dr = { W - pad - 180.0f * s, y0 + 8.0f * s, 180.0f * s, 22.0f * s };
-    if (f_sec) g_gp.DrawStr(g, L"BOSS DIFFICULTY", -1, f_sec, &r_dl, sf_l, f0 ? br_white : br_beige);
-    if (f_sec) g_gp.DrawStr(g, d_en ? L"HOST" : L"HOST ONLY", -1, f_sec, &r_dr, sf_r, br_muted);
-
-    gp_rectf_t r_daL = { pad, y0 + 32.0f * s, 44.0f * s, 32.0f * s };
-    gp_rectf_t r_daR = { W - pad - 44.0f * s, y0 + 32.0f * s, 44.0f * s, 32.0f * s };
-    gp_rectf_t r_dv  = { pad + 44.0f * s, y0 + 30.0f * s, iw - 88.0f * s, 34.0f * s };
-    gp_rectf_t r_dd  = { pad, y0 + 64.0f * s, iw, 22.0f * s };
-    if (d_en && f_val) {
-        g_gp.DrawStr(g, L"\x2039", -1, f_val, &r_daL, sf_l, (hov == 0 || f0) ? br_white : br_muted);
-        g_gp.DrawStr(g, L"\x203A", -1, f_val, &r_daR, sf_r, (hov == 2 || f0) ? br_white : br_muted);
-    }
-    if (f_val) g_gp.DrawStr(g, g_pm_diff_name[dp], -1, f_val, &r_dv, sf_c, d_en ? (f0 ? br_white : br_beige) : br_dim);
-    if (f_sub) g_gp.DrawStr(g, g_pm_diff_desc[dp], -1, f_sub, &r_dd, sf_c, br_muted);
-
-    // ---- Row 1: AUDIO VOLUME (Minimal clean thin bar, no boxes!) ----
-    int f1 = (foc == 1) || (hov == 3 || hov == 4);
-    float y1 = 496.0f * s, h1 = 84.0f * s;
-    if (f1) {
-        pm_fill_rect(g, br_sel, 0, y1, W, h1);
-        pm_fill_rect(g, br_beige, 0, y1, 4.0f * s, h1);
-    }
-    gp_rectf_t r_vl = { pad, y1 + 10.0f * s, 240.0f * s, 24.0f * s };
-    if (f_sec) g_gp.DrawStr(g, L"AUDIO VOLUME", -1, f_sec, &r_vl, sf_l, f1 ? br_white : br_beige);
-
-    WCHAR wvol[48];
-    if (vol == 0) wcscpy(wvol, L"MUTED   [X]");
-    else swprintf(wvol, 48, L"%d%%   \x00B7   MUTE [X]", vol);
-    gp_rectf_t r_vr = { W - pad - 210.0f * s, y1 + 10.0f * s, 210.0f * s, 24.0f * s };
-    if (f_sub) g_gp.DrawStr(g, wvol, -1, f_sub, &r_vr, sf_r, (hov == 4 || vol == 0) ? br_white : br_beige);
-
-    // Minimal sleek volume bar (warm beige fill + crisp white tip, zero borders!)
-    float vbx = pad, vby = y1 + 52.0f * s, vbw = iw, vbh = 8.0f * s;
-    pm_fill_rect(g, br_track, vbx, vby, vbw, vbh);
-    if (vol > 0) {
-        float fw = vbw * ((float)vol / 100.0f);
-        pm_fill_rect(g, f1 ? br_white : br_beige, vbx, vby, fw, vbh);
-    }
-
-    pm_fill_rect(g, br_line, pad, 586.0f * s, iw, 1.0f * s);
-
-    // ---- Rows 2, 3, 4: Clean Borderless Code Vein Action List ----
-    struct { const WCHAR *lbl; const WCHAR *sub; int en; int idx; float y; float h; } acts[3] = {
-        { L"Summon All Guests", r->can_summon ? L"HOST" : L"HOST WITH GUESTS", r->can_summon, 2, 592.0f * s, 58.0f * s },
-        { L"Unstuck",           L"F8",                                         r->multi,      3, 654.0f * s, 56.0f * s },
-        { L"Close Menu",        L"B / F10",                                    1,             4, 714.0f * s, 56.0f * s },
-    };
-    for (int i = 0; i < 3; i++) {
-        int is_f = (foc == acts[i].idx) || (hov == 5 + i);
-        if (is_f) {
-            pm_fill_rect(g, br_sel, 0, acts[i].y, W, acts[i].h);
-            pm_fill_rect(g, br_beige, 0, acts[i].y, 4.0f * s, acts[i].h);
-        }
-        gp_rectf_t ra = { pad, acts[i].y, iw - 150.0f * s, acts[i].h };
-        gp_rectf_t rs = { W - pad - 160.0f * s, acts[i].y, 160.0f * s, acts[i].h };
-        void *col = !acts[i].en ? br_dim : (is_f ? br_white : br_beige);
-        if (f_row) g_gp.DrawStr(g, acts[i].lbl, -1, f_row, &ra, sf_l, col);
-        if (f_sec) g_gp.DrawStr(g, acts[i].sub, -1, f_sec, &rs, sf_r, is_f ? br_beige : br_dim);
-    }
-
-    // ---- Minimal Footer Control Hints ----
-    pm_fill_rect(g, br_line, pad, H - 52.0f * s, iw, 1.0f * s);
-    gp_rectf_t r_ft = { pad, H - 46.0f * s, iw, 36.0f * s };
-    if (f_hint) g_gp.DrawStr(g, L"\x25B2\x25BC Move   \x00B7   \x25C4\x25BA Adjust   \x00B7   A Select   \x00B7   X Mute   \x00B7   B Close",
-                             -1, f_hint, &r_ft, sf_c, br_muted);
 
     // Cleanup GDI+
-    void *brs[] = { br_bg, br_sel, br_track, br_white, br_beige, br_muted, br_dim, br_line, br_edge, br_hp, br_hp_low, br_hp_crit };
+    void *brs[] = { br_bg, br_sel, br_sel2, br_track, br_white, br_beige, br_muted, br_dim, br_line, br_edge, br_hp, br_hp_low, br_hp_crit };
     for (size_t i = 0; i < sizeof(brs)/sizeof(brs[0]); i++) if (brs[i]) g_gp.DelBrush(brs[i]);
     if (sf_l) g_gp.DelSF(sf_l);
     if (sf_r) g_gp.DelSF(sf_r);
     if (sf_c) g_gp.DelSF(sf_c);
-    void *fnts[] = { f_title, f_sec, f_row, f_val, f_sub, f_hint };
+    if (sf_wrap) g_gp.DelSF(sf_wrap);
+    void *fnts[] = { f_title, f_sec, f_row, f_srow, f_val, f_sub, f_hint };
     for (size_t i = 0; i < sizeof(fnts)/sizeof(fnts[0]); i++) if (fnts[i]) g_gp.DelFont(fnts[i]);
     if (ff_serif) g_gp.DelFF(ff_serif);
     if (ff_ui) g_gp.DelFF(ff_ui);
@@ -374,60 +700,152 @@ static void pm_set_vol_from_base_x(float bx) {
     if (frac > 1.0f) frac = 1.0f;
     int nv = (int)(frac * 20.0f + 0.5f) * 5;
     em_audio_set_volume(nv, 1);
+    g_ms_cfg.audio_vol = nv;
     InterlockedExchange(&g_pm_dirty, 1);
 }
 
 static void pm_toggle_mute(void) {
     int cur = (int)g_em_volume;
-    if (cur > 0) { g_pm_muted_prev = cur; em_audio_set_volume(0, 1); }
-    else em_audio_set_volume(g_pm_muted_prev > 0 ? g_pm_muted_prev : 25, 1);
+    int nv = (cur > 0) ? 0 : (g_pm_muted_prev > 0 ? g_pm_muted_prev : 25);
+    if (cur > 0) g_pm_muted_prev = cur;
+    em_audio_set_volume(nv, 1);
+    g_ms_cfg.audio_vol = nv;
     InterlockedExchange(&g_pm_dirty, 1);
 }
 
-static void pm_activate_hit(int idx, float bx) {
+static void pm_activate_lobby_hit(int idx, float bx) {
     if (idx == 0) pm_step_diff(-1);
     else if (idx == 1 || idx == 2) pm_step_diff(+1);
     else if (idx == 3) pm_set_vol_from_base_x(bx);
     else if (idx == 4) pm_toggle_mute();
     else if (idx == 5) {
         pm_roster_t r; pm_read_roster(&r);
-        if (r.can_summon) { pm_write_action("summon"); coop_menu_set_grace(220); InterlockedExchange(&g_pm_open, 0); }
+        if (r.can_summon) { pm_write_action("summon"); pm_close_overlay(); }
     } else if (idx == 6) {
         pm_roster_t r; pm_read_roster(&r);
-        if (r.multi) { pm_write_action("unstuck"); coop_menu_set_grace(220); InterlockedExchange(&g_pm_open, 0); }
+        if (r.multi) { pm_write_action("unstuck"); pm_close_overlay(); }
     } else if (idx == 7) {
-        coop_menu_set_grace(220);
-        InterlockedExchange(&g_pm_open, 0);
+        pm_switch_tab(1);
+    } else if (idx == 8) {
+        pm_close_overlay();
     }
+}
+
+static LRESULT CALLBACK tb_wndproc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+    if (msg == WM_MOUSEMOVE) {
+        if (!g_tb_hover) {
+            InterlockedExchange(&g_tb_hover, 1);
+            InterlockedExchange(&g_tb_dirty, 1);
+            TRACKMOUSEEVENT tme = { sizeof tme, TME_LEAVE, hw, 0 };
+            TrackMouseEvent(&tme);
+        }
+        return 0;
+    }
+    if (msg == WM_MOUSELEAVE) {
+        InterlockedExchange(&g_tb_hover, 0);
+        InterlockedExchange(&g_tb_dirty, 1);
+        return 0;
+    }
+    if (msg == WM_LBUTTONDOWN) {
+        InterlockedExchange(&g_tb_hover, 0);
+        pm_open_overlay(1);
+        return 0;
+    }
+    return DefWindowProcW(hw, msg, wp, lp);
 }
 
 static LRESULT CALLBACK pm_wndproc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+    if (msg == WM_MOUSEWHEEL) {
+        pm_on_wheel((short)HIWORD(wp));
+        return 0;
+    }
     if (msg == WM_MOUSEMOVE || msg == WM_LBUTTONDOWN) {
         float s = g_pm_scale;
         if (s < 0.5f) s = 1.0f;
         float bx = (float)(short)LOWORD(lp) / s;
         float by = (float)(short)HIWORD(lp) / s;
-        int h = -1;
-        // Check volume bar bottom half first so full-width dragging works effortlessly!
-        if (by >= 538.0f && by <= 580.0f && bx >= 20.0f && bx <= PM_BASE_W - 20.0f) {
-            h = 3;
-        } else {
-            for (int i = 0; i < 8; i++) if (pm_pt_in_base(&g_pm_hit[i], bx, by)) { h = i; break; }
+
+        // Check tab bar clicks/hover first (always available on both tabs)
+        for (int t = 0; t < 2; t++) {
+            if (pm_pt_in_base(&g_pm_tab_rect[t], bx, by)) {
+                int tag = 200 + t;
+                if (msg == WM_MOUSEMOVE) {
+                    if ((int)g_pm_ms_hover != tag) { InterlockedExchange(&g_pm_ms_hover, tag); InterlockedExchange(&g_pm_dirty, 1); }
+                } else {
+                    pm_switch_tab(t);
+                }
+                return 0;
+            }
         }
-        if (msg == WM_MOUSEMOVE) {
-            if (h != (int)g_pm_hover) {
-                InterlockedExchange(&g_pm_hover, h);
-                if (h >= 0 && h <= 2) InterlockedExchange(&g_pm_focus, 0);
-                else if (h == 3 || h == 4) InterlockedExchange(&g_pm_focus, 1);
-                else if (h == 5) InterlockedExchange(&g_pm_focus, 2);
-                else if (h == 6) InterlockedExchange(&g_pm_focus, 3);
-                else if (h == 7) InterlockedExchange(&g_pm_focus, 4);
+
+        if (g_pm_tab == 0) {
+            // LOBBY tab mouse handling
+            if (g_pm_ms_hover != -1) { InterlockedExchange(&g_pm_ms_hover, -1); InterlockedExchange(&g_pm_dirty, 1); }
+            int h = -1;
+            if (by >= 530.0f && by <= 574.0f && bx >= 20.0f && bx <= PM_BASE_W - 20.0f) {
+                h = 3;
+            } else {
+                for (int i = 0; i < 9; i++) if (pm_pt_in_base(&g_pm_hit[i], bx, by)) { h = i; break; }
+            }
+            if (msg == WM_MOUSEMOVE) {
+                if (h != (int)g_pm_hover) {
+                    InterlockedExchange(&g_pm_hover, h);
+                    if (h >= 0 && h <= 2) InterlockedExchange(&g_pm_focus, 0);
+                    else if (h == 3 || h == 4) InterlockedExchange(&g_pm_focus, 1);
+                    else if (h == 5) InterlockedExchange(&g_pm_focus, 2);
+                    else if (h == 6) InterlockedExchange(&g_pm_focus, 3);
+                    else if (h == 7) InterlockedExchange(&g_pm_focus, 4);
+                    else if (h == 8) InterlockedExchange(&g_pm_focus, 5);
+                    InterlockedExchange(&g_pm_dirty, 1);
+                }
+                if ((wp & MK_LBUTTON) && h == 3) pm_set_vol_from_base_x(bx);
+            } else if (h >= 0) {
+                pm_activate_lobby_hit(h, bx);
+            }
+        } else {
+            // MOD SETTINGS tab mouse handling
+            int mh = -1;
+            if (pm_pt_in_base(&g_ms_btn_save, bx, by)) mh = 100;
+            else if (pm_pt_in_base(&g_ms_btn_close, bx, by)) mh = 101;
+            else if (by >= MS_LIST_Y && by < MS_LIST_Y + MS_VISIBLE_ROWS * MS_ROW_H && bx >= 10.0f && bx <= PM_BASE_W - 18.0f) {
+                int vi = (int)((by - MS_LIST_Y) / MS_ROW_H);
+                int ri = (int)g_ms_scroll + vi;
+                if (vi >= 0 && vi < MS_VISIBLE_ROWS && ri < MS_ROW_COUNT && !g_ms_rows[ri].is_hdr) mh = vi;
+            }
+            if (msg == WM_MOUSEMOVE) {
+                if (mh != (int)g_pm_ms_hover) {
+                    InterlockedExchange(&g_pm_ms_hover, mh);
+                    if (mh >= 0 && mh < MS_VISIBLE_ROWS && !g_ms_edit_active) {
+                        int ri = (int)g_ms_scroll + mh;
+                        if (ri < MS_ROW_COUNT && !g_ms_rows[ri].is_hdr) InterlockedExchange(&g_ms_row_sel, ri);
+                    }
+                    InterlockedExchange(&g_pm_dirty, 1);
+                }
+            } else if (mh == 100) {
+                pm_save_settings_now();
+            } else if (mh == 101) {
+                pm_close_overlay();
+            } else if (mh >= 0 && mh < MS_VISIBLE_ROWS) {
+                int ri = (int)g_ms_scroll + mh;
+                if (ri < MS_ROW_COUNT && !g_ms_rows[ri].is_hdr) {
+                    if (g_ms_edit_active && g_ms_edit_item != g_ms_rows[ri].item_id) ms_finish_edit(1);
+                    InterlockedExchange(&g_ms_row_sel, ri);
+                    int item = g_ms_rows[ri].item_id;
+                    if (item == MS_IT_PASSWORD || item == MS_IT_DISCORD_ID) {
+                        if (g_ms_edit_active && g_ms_edit_item == item) ms_finish_edit(1);
+                        else ms_begin_edit(item);
+                    } else {
+                        int delta = (bx >= 280.0f && bx < 360.0f) ? -1 : +1;
+                        ms_step_item(&g_ms_cfg, item, delta);
+                    }
+                    InterlockedExchange(&g_pm_dirty, 1);
+                }
+            } else if (g_ms_edit_active) {
+                ms_finish_edit(1);
                 InterlockedExchange(&g_pm_dirty, 1);
             }
-            if ((wp & MK_LBUTTON) && h == 3) pm_set_vol_from_base_x(bx);
-        } else if (h >= 0) {
-            pm_activate_hit(h, bx);
         }
         return 0;
     }
@@ -447,29 +865,92 @@ static DWORD WINAPI pm_thread(LPVOID unused) {
     wc.lpszClassName = L"CoopPartyMenuClass";
     RegisterClassExW(&wc);
 
+    WNDCLASSEXW wctb;
+    memset(&wctb, 0, sizeof wctb);
+    wctb.cbSize = sizeof wctb;
+    wctb.lpfnWndProc = tb_wndproc;
+    wctb.hInstance = wc.hInstance;
+    wctb.hCursor = LoadCursorA(NULL, IDC_HAND);
+    wctb.lpszClassName = L"CoopTitleBtnClass";
+    RegisterClassExW(&wctb);
+
     HWND hw = CreateWindowExW(
         WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
         L"CoopPartyMenuClass", L"", WS_POPUP,
         0, 0, PM_BASE_W, PM_BASE_H, NULL, NULL, wc.hInstance, NULL);
+    HWND hwtb = CreateWindowExW(
+        WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+        L"CoopTitleBtnClass", L"", WS_POPUP,
+        0, 0, TB_BASE_W, TB_BASE_H, NULL, NULL, wc.hInstance, NULL);
     if (!hw) { logf_("party menu: CreateWindowExW failed (%lu)", GetLastError()); return 0; }
 
     HDC scrdc = GetDC(NULL);
     HDC memdc = CreateCompatibleDC(scrdc);
-    HGDIOBJ oldbm = NULL;
-    HBITMAP hbm = NULL;
-    int cur_w = 0, cur_h = 0;
-    float cur_s = 1.0f;
+    HDC tbdc  = CreateCompatibleDC(scrdc);
+    HGDIOBJ oldbm = NULL, oldtb = NULL;
+    HBITMAP hbm = NULL, htb = NULL;
+    int cur_w = 0, cur_h = 0, tb_w = 0, tb_h = 0;
+    float cur_s = 1.0f, cur_tbs = 1.0f;
 
-    logf_("party menu: minimalistic Code Vein lateral F10 overlay ready");
+    logf_("party menu: Code Vein lateral Co-op + Main Menu Mod Settings overlay ready");
 
-    int shown = 0;
-    ULONGLONG last_refresh = 0;
+    int shown = 0, tb_shown = 0;
+    ULONGLONG last_refresh = 0, last_roster_poll = 0;
+    pm_roster_t cached_r;
+    memset(&cached_r, 0, sizeof cached_r);
+    cached_r.max_p = 3;
+    cached_r.can_diff = 1;
+
     for (;;) {
         MSG m;
         while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {
             TranslateMessage(&m);
             DispatchMessageW(&m);
         }
+        ULONGLONG now = GetTickCount64();
+        if (now - last_roster_poll >= (shown ? 500 : 450)) {
+            last_roster_poll = now;
+            pm_read_roster(&cached_r);
+        }
+
+        // ---- Main Menu "MOD SETTINGS" Floating Trigger ----
+        int want_tb = (hwtb && cached_r.on_title && !g_pm_open && !g_emw_open && g_pm_game_fg);
+        if (want_tb) {
+            RECT gr = { 0, 0, 1920, 1080 };
+            HWND ghw = g_pm_game_hwnd;
+            if (ghw) GetWindowRect(ghw, &gr);
+            cur_tbs = cv_ui_scale(&gr);
+            g_tb_scale = cur_tbs;
+            int ww = (int)(TB_BASE_W * cur_tbs + 0.5f);
+            int wh = (int)(TB_BASE_H * cur_tbs + 0.5f);
+            int wx = gr.left + (int)(44.0f * cur_tbs);
+            int wy = gr.bottom - wh - (int)(52.0f * cur_tbs);
+            if (!tb_shown || ww != tb_w || wh != tb_h || wx != (int)g_tb_win_x || wy != (int)g_tb_win_y) {
+                if (ww != tb_w || wh != tb_h) {
+                    htb = cv_ui_make_dib(tbdc, ww, wh, &oldtb, htb);
+                    tb_w = ww; tb_h = wh;
+                }
+                InterlockedExchange(&g_tb_win_x, wx);
+                InterlockedExchange(&g_tb_win_y, wy);
+                InterlockedExchange(&g_tb_dirty, 1);
+                ShowWindow(hwtb, SW_SHOWNOACTIVATE);
+                SetWindowPos(hwtb, HWND_TOPMOST, wx, wy, tb_w, tb_h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                tb_shown = 1;
+            }
+            if (InterlockedExchange(&g_tb_dirty, 0) && tb_w > 0) {
+                tb_render(tbdc, tb_w, tb_h, cur_tbs);
+                POINT ptDst = { (int)g_tb_win_x, (int)g_tb_win_y };
+                POINT ptSrc = { 0, 0 };
+                SIZE sz = { tb_w, tb_h };
+                BLENDFUNCTION bf = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+                UpdateLayeredWindow(hwtb, scrdc, &ptDst, &sz, tbdc, &ptSrc, 0, &bf, ULW_ALPHA);
+            }
+        } else if (tb_shown && hwtb) {
+            ShowWindow(hwtb, SW_HIDE);
+            tb_shown = 0;
+        }
+
+        // ---- Lateral Co-op & Mod Settings Panel ----
         int want = (int)g_pm_open;
         if (want && !shown) {
             RECT gr = { 0, 0, 1920, 1080 };
@@ -480,8 +961,8 @@ static DWORD WINAPI pm_thread(LPVOID unused) {
             int want_w = (int)(PM_BASE_W * cur_s + 0.5f);
             int want_h = (int)(PM_BASE_H * cur_s + 0.5f);
             int gh = gr.bottom - gr.top;
-            if (want_h > gh - 40 && gh > 400) {
-                cur_s = (float)(gh - 40) / (float)PM_BASE_H;
+            if (want_h > gh - 36 && gh > 400) {
+                cur_s = (float)(gh - 36) / (float)PM_BASE_H;
                 g_pm_scale = cur_s;
                 want_w = (int)(PM_BASE_W * cur_s + 0.5f);
                 want_h = (int)(PM_BASE_H * cur_s + 0.5f);
@@ -490,12 +971,12 @@ static DWORD WINAPI pm_thread(LPVOID unused) {
                 hbm = cv_ui_make_dib(memdc, want_w, want_h, &oldbm, hbm);
                 cur_w = want_w; cur_h = want_h;
             }
-            // Dock cleanly as a LEFT LATERAL panel so character stays visible on the right!
             int wx = gr.left + (int)(32.0f * cur_s);
             int wy = (gr.top + gr.bottom) / 2 - cur_h / 2;
             InterlockedExchange(&g_pm_win_x, wx);
             InterlockedExchange(&g_pm_win_y, wy);
             InterlockedExchange(&g_pm_hover, -1);
+            InterlockedExchange(&g_pm_ms_hover, -1);
             InterlockedExchange(&g_pm_dirty, 1);
             ShowWindow(hw, SW_SHOWNOACTIVATE);
             SetWindowPos(hw, HWND_TOPMOST, wx, wy, cur_w, cur_h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -509,12 +990,11 @@ static DWORD WINAPI pm_thread(LPVOID unused) {
             shown = 0;
         }
 
-        ULONGLONG now = GetTickCount64();
-        if (shown && cur_w > 0 && (InterlockedExchange(&g_pm_dirty, 0) || now - last_refresh >= 650)) {
+        ULONGLONG refresh_iv = g_ms_edit_active ? 220 : 600;
+        if (shown && cur_w > 0 && (InterlockedExchange(&g_pm_dirty, 0) || now - last_refresh >= refresh_iv)) {
             last_refresh = now;
-            pm_roster_t r;
-            pm_read_roster(&r);
-            pm_render(memdc, &r, cur_w, cur_h, cur_s);
+            pm_read_roster(&cached_r);
+            pm_render(memdc, &cached_r, cur_w, cur_h, cur_s);
             POINT ptDst = { (int)g_pm_win_x, (int)g_pm_win_y };
             POINT ptSrc = { 0, 0 };
             SIZE sz = { cur_w, cur_h };
@@ -524,7 +1004,9 @@ static DWORD WINAPI pm_thread(LPVOID unused) {
         Sleep(shown ? 16 : 35);
     }
     if (hbm) { SelectObject(memdc, oldbm); DeleteObject(hbm); }
+    if (htb) { SelectObject(tbdc, oldtb); DeleteObject(htb); }
     DeleteDC(memdc);
+    DeleteDC(tbdc);
     ReleaseDC(NULL, scrdc);
     return 0;
 }
@@ -546,6 +1028,7 @@ static void pm_poll(HWND game_hwnd, const uk_bind_t *kb_bind, const uk_bind_t *g
     static uint32_t dir_last = 0;
 
     g_pm_game_hwnd = game_hwnd;
+    InterlockedExchange(&g_pm_game_fg, 1);
 
     int kb_all = (kb_bind->n > 0);
     for (int i = 0; i < kb_bind->n && kb_all; i++) kb_all = emw_code_down(kb_bind->code[i], btn, lt, rt);
@@ -556,20 +1039,16 @@ static void pm_poll(HWND game_hwnd, const uk_bind_t *kb_bind, const uk_bind_t *g
     kb_was = kb_all;
     gp_was = gp_all;
 
-    if (trig) {
+    if (trig && !pm_is_editing_text()) {
         pm_start();
         if (g_pm_open) {
-            coop_menu_set_grace(220);
-            InterlockedExchange(&g_pm_open, 0);
+            pm_close_overlay();
         } else {
-            em_wheel_force_hide();
             pm_roster_t r; pm_read_roster(&r);
-            InterlockedExchange(&g_pm_focus, r.can_diff ? 0 : 1);
+            pm_open_overlay(r.on_title ? 1 : 0);
             open_at = now;
             nav_prev = 0xFFFFFFFFu;
             dir_last = 0;
-            InterlockedExchange(&g_pm_open, 1);
-            InterlockedExchange(&g_pm_dirty, 1);
         }
         return;
     }
@@ -577,7 +1056,19 @@ static void pm_poll(HWND game_hwnd, const uk_bind_t *kb_bind, const uk_bind_t *g
     if (!g_pm_open) { nav_prev = 0xFFFFFFFFu; dir_last = 0; return; }
     if (now - open_at < 240) { nav_prev = 0xFFFFFFFFu; dir_last = 0; return; }
 
-    // 0:Up, 1:Down, 2:Left, 3:Right, 4:Confirm(A/Enter), 5:Close(B/Esc), 6:Mute(X/M), 7:LB/Vol-, 8:RB/Vol+
+    // While inline text-editing on keyboard: only honor controller A (confirm) / B (cancel); keyboard goes via gs_wndproc WM_CHAR
+    if (pm_is_editing_text()) {
+        uint32_t em = 0;
+        if (btn & 0x1000) em |= (1u << 4);
+        if (btn & 0x2000) em |= (1u << 5);
+        uint32_t er = em & ~nav_prev;
+        nav_prev = em;
+        if (er & (1u << 4)) { ms_finish_edit(1); InterlockedExchange(&g_pm_dirty, 1); }
+        else if (er & (1u << 5)) { ms_finish_edit(0); InterlockedExchange(&g_pm_dirty, 1); }
+        return;
+    }
+
+    // Bits: 0:Up, 1:Down, 2:Left, 3:Right, 4:A/Enter, 5:B/Esc, 6:X/M, 7:LB/Q, 8:RB/E, 9:Y/Ctrl+S
     uint32_t m = 0;
     if ((btn & 0x0001) || ly >  15000 || (GetAsyncKeyState(VK_UP) & 0x8000)) m |= (1u << 0);
     if ((btn & 0x0002) || ly < -15000 || (GetAsyncKeyState(VK_DOWN) & 0x8000)) m |= (1u << 1);
@@ -586,54 +1077,95 @@ static void pm_poll(HWND game_hwnd, const uk_bind_t *kb_bind, const uk_bind_t *g
     if ((btn & 0x1000) || (GetAsyncKeyState(VK_RETURN) & 0x8000)) m |= (1u << 4);
     if ((btn & 0x2000) || (GetAsyncKeyState(VK_ESCAPE) & 0x8000)) m |= (1u << 5);
     if ((btn & 0x4000) || (GetAsyncKeyState('M') & 0x8000)) m |= (1u << 6);
-    if ((btn & 0x0100) || (GetAsyncKeyState(VK_OEM_MINUS) & 0x8000) || (GetAsyncKeyState(VK_SUBTRACT) & 0x8000)) m |= (1u << 7);
-    if ((btn & 0x0200) || (GetAsyncKeyState(VK_OEM_PLUS) & 0x8000)  || (GetAsyncKeyState(VK_ADD) & 0x8000)) m |= (1u << 8);
+    if ((btn & 0x0100) || (GetAsyncKeyState('Q') & 0x8000)) m |= (1u << 7);
+    if ((btn & 0x0200) || (GetAsyncKeyState('E') & 0x8000)) m |= (1u << 8);
+    if ((btn & 0x8000) || ((GetAsyncKeyState(VK_CONTROL) & 0x8000) && (GetAsyncKeyState('S') & 0x8000))) m |= (1u << 9);
 
     uint32_t rise = m & ~nav_prev;
     nav_prev = m;
 
-    uint32_t dir_bits = m & 0x18Fu;
+    uint32_t dir_bits = m & 0x0Fu;
     if (dir_bits != dir_last) {
         dir_last = dir_bits;
         dir_hold_at = now;
         dir_rep_at = now;
-    } else if (dir_bits && now - dir_hold_at >= 320 && now - dir_rep_at >= 135) {
+    } else if (dir_bits && now - dir_hold_at >= 320 && now - dir_rep_at >= 120) {
         dir_rep_at = now;
         rise |= dir_bits;
     }
 
     if (!rise) return;
 
-    int foc = (int)g_pm_focus;
-    if (rise & (1u << 5)) { coop_menu_set_grace(220); InterlockedExchange(&g_pm_open, 0); return; }
-    if (rise & (1u << 6)) { pm_toggle_mute(); return; }
-    if (rise & (1u << 7)) { int cur = (int)g_em_volume; em_audio_set_volume(cur >= 5 ? cur - 5 : 0, 1); InterlockedExchange(&g_pm_dirty, 1); return; }
-    if (rise & (1u << 8)) { int cur = (int)g_em_volume; em_audio_set_volume(cur <= 95 ? cur + 5 : 100, 1); InterlockedExchange(&g_pm_dirty, 1); return; }
+    if (rise & (1u << 5)) { pm_close_overlay(); return; }
+    if (rise & (1u << 7)) { pm_switch_tab(0); return; }
+    if (rise & (1u << 8)) { pm_switch_tab(1); return; }
 
-    if (rise & (1u << 0)) {
-        foc = (foc > 0) ? (foc - 1) : 4;
-        InterlockedExchange(&g_pm_focus, foc);
-        InterlockedExchange(&g_pm_dirty, 1);
-    } else if (rise & (1u << 1)) {
-        foc = (foc < 4) ? (foc + 1) : 0;
-        InterlockedExchange(&g_pm_focus, foc);
-        InterlockedExchange(&g_pm_dirty, 1);
-    } else if (rise & (1u << 2)) {
-        if (foc == 0) pm_step_diff(-1);
-        else if (foc == 1) { int cur = (int)g_em_volume; em_audio_set_volume(cur >= 5 ? cur - 5 : 0, 1); InterlockedExchange(&g_pm_dirty, 1); }
-    } else if (rise & (1u << 3)) {
-        if (foc == 0) pm_step_diff(+1);
-        else if (foc == 1) { int cur = (int)g_em_volume; em_audio_set_volume(cur <= 95 ? cur + 5 : 100, 1); InterlockedExchange(&g_pm_dirty, 1); }
-    } else if (rise & (1u << 4)) {
-        if (foc == 0) pm_step_diff(+1);
-        else if (foc == 1) pm_toggle_mute();
-        else if (foc == 2) pm_activate_hit(5, 0);
-        else if (foc == 3) pm_activate_hit(6, 0);
-        else if (foc == 4) pm_activate_hit(7, 0);
+    if (g_pm_tab == 0) {
+        // LOBBY TAB navigation
+        int foc = (int)g_pm_focus;
+        if (rise & (1u << 6)) { pm_toggle_mute(); return; }
+        if (rise & (1u << 0)) {
+            foc = (foc > 0) ? (foc - 1) : 5;
+            InterlockedExchange(&g_pm_focus, foc);
+            InterlockedExchange(&g_pm_dirty, 1);
+        } else if (rise & (1u << 1)) {
+            foc = (foc < 5) ? (foc + 1) : 0;
+            InterlockedExchange(&g_pm_focus, foc);
+            InterlockedExchange(&g_pm_dirty, 1);
+        } else if (rise & (1u << 2)) {
+            if (foc == 0) pm_step_diff(-1);
+            else if (foc == 1) { int cur = (int)g_em_volume; int nv = cur >= 5 ? cur - 5 : 0; em_audio_set_volume(nv, 1); g_ms_cfg.audio_vol = nv; InterlockedExchange(&g_pm_dirty, 1); }
+        } else if (rise & (1u << 3)) {
+            if (foc == 0) pm_step_diff(+1);
+            else if (foc == 1) { int cur = (int)g_em_volume; int nv = cur <= 95 ? cur + 5 : 100; em_audio_set_volume(nv, 1); g_ms_cfg.audio_vol = nv; InterlockedExchange(&g_pm_dirty, 1); }
+        } else if (rise & (1u << 4)) {
+            if (foc == 0) pm_step_diff(+1);
+            else if (foc == 1) pm_toggle_mute();
+            else if (foc == 2) pm_activate_lobby_hit(5, 0);
+            else if (foc == 3) pm_activate_lobby_hit(6, 0);
+            else if (foc == 4) pm_activate_lobby_hit(7, 0);
+            else if (foc == 5) pm_activate_lobby_hit(8, 0);
+        }
+    } else {
+        // MOD SETTINGS TAB navigation
+        if (rise & (1u << 9)) { pm_save_settings_now(); return; }
+        if (rise & (1u << 0)) { pm_ms_move(-1); return; }
+        if (rise & (1u << 1)) { pm_ms_move(+1); return; }
+        int sel = (int)g_ms_row_sel;
+        if (sel < 0 || sel >= MS_ROW_COUNT || g_ms_rows[sel].is_hdr) return;
+        int item = g_ms_rows[sel].item_id;
+        if (rise & (1u << 6)) {
+            if (item == MS_IT_PASSWORD || item == MS_IT_DISCORD_ID) {
+                ms_clear_text_item(item);
+                InterlockedExchange(&g_pm_dirty, 1);
+            }
+            return;
+        }
+        if (rise & (1u << 2)) {
+            if (item != MS_IT_PASSWORD && item != MS_IT_DISCORD_ID) {
+                ms_step_item(&g_ms_cfg, item, -1);
+                InterlockedExchange(&g_pm_dirty, 1);
+            }
+        } else if (rise & (1u << 3)) {
+            if (item != MS_IT_PASSWORD && item != MS_IT_DISCORD_ID) {
+                ms_step_item(&g_ms_cfg, item, +1);
+                InterlockedExchange(&g_pm_dirty, 1);
+            }
+        } else if (rise & (1u << 4)) {
+            if (item == MS_IT_PASSWORD || item == MS_IT_DISCORD_ID) {
+                ms_begin_edit(item);
+                InterlockedExchange(&g_pm_dirty, 1);
+            } else {
+                ms_step_item(&g_ms_cfg, item, +1);
+                InterlockedExchange(&g_pm_dirty, 1);
+            }
+        }
     }
 }
 
 static void pm_force_hide(void) {
+    InterlockedExchange(&g_pm_game_fg, 0);
+    if (g_ms_edit_active) ms_finish_edit(0);
     if (InterlockedExchange(&g_pm_open, 0)) coop_menu_set_grace(150);
 }
 

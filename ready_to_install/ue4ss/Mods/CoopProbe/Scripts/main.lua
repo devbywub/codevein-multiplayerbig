@@ -12854,6 +12854,17 @@ function MP.partyMenuSyncData(world)
     local now = os.clock()
     if now - (MP.partyDataAt or -1000) < 0.7 then return end
     MP.partyDataAt = now
+    local diffPreset = MP.getDiffPreset()
+    if not world then
+        local onTitle = valid(FindFirstOf("TitleMenuUIComponent")) and 1 or 0
+        local txt = string.format("0|0|0|%d|0|%d|1|%d\n", MP.maxPlayers(), diffPreset, onTitle)
+        if txt ~= MP.partyDataLast then
+            MP.partyDataLast = txt
+            local f = io.open(WIN64 .. "\\plugins\\CoopNative.partydata", "w")
+            if f then f:write(txt); f:close() end
+        end
+        return
+    end
     local r = MP.collectRoster()
     local helper = StaticFindObject("/Script/Extensions.Default__CharacterHelper")
     local pawnByName = {}
@@ -12866,9 +12877,8 @@ function MP.partyMenuSyncData(world)
     end
     local canSummon = (r.multi and r.isHost and (#MP.guests() > 0)) and 1 or 0
     local canDiff = (not r.multi or r.isHost) and 1 or 0
-    local diffPreset = MP.getDiffPreset()
     local lines = {}
-    lines[1] = string.format("%d|%d|%d|%d|%d|%d|%d", r.multi and 1 or 0, r.isHost and 1 or 0, #r.players, r.maxP, canSummon, diffPreset, canDiff)
+    lines[1] = string.format("%d|%d|%d|%d|%d|%d|%d|0", r.multi and 1 or 0, r.isHost and 1 or 0, #r.players, r.maxP, canSummon, diffPreset, canDiff)
     for i = 1, math.min(#r.players, 4) do
         local p = r.players[i]
         local safeN = p.name:gsub("[|\r\n]", " ")
@@ -12974,10 +12984,17 @@ function MP.partyMenuTick(world)
             if act == "cursor_on" then
                 if valid(pc) then
                     pcall(function() pc:FlushPressedKeys() end)
-                    pcall(function() pc.bShowMouseCursor = true end)
+                    if world then pcall(function() pc.bShowMouseCursor = true end) end
                 end
             elseif act == "cursor_off" then
-                if valid(pc) then pcall(function() pc.bShowMouseCursor = false end) end
+                if valid(pc) and world then pcall(function() pc.bShowMouseCursor = false end) end
+            elseif act == "reload_settings" then
+                diffCfg = nil
+                diffAt = -1000
+                MP.partyDataLast = nil
+                MP.partyDataAt = -1000
+                if world then pcall(difficultyTick) end
+                log("mod settings: reloaded live settings from seamless_coop_settings.ini")
             elseif act == "flush_keys" then
                 if valid(pc) then pcall(function() pc:FlushPressedKeys() end) end
             elseif act == "summon" then

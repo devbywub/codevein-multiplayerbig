@@ -4166,6 +4166,9 @@ static void uk_poll_bind(uk_bind_t *b, const char *label, const char *fname, WOR
     }
     b->was = all;
 }
+static volatile LONG g_uk_reload_binds;
+static int g_story_hooks_installed;
+static volatile LONG g_st_apply_lock;
 #include "coop_wheel.h"
 #include "coop_partyhud.h"
 #include "coop_partymenu.h"
@@ -4255,11 +4258,12 @@ static DWORD WINAPI uk_thread(LPVOID unused) {
         }
     }
     ph_start();
+    pm_start();
     for (;;) {
         int any_n = binds[0].n || binds[1].n || binds[2].n || binds[3].n || binds[4].n;
         Sleep((g_emw_open || g_pm_open) ? 16 : (any_n ? 25 : 500));
         ULONGLONG now = GetTickCount64();
-        if (now - read_at >= 3000) {
+        if (now - read_at >= 3000 || InterlockedExchange(&g_uk_reload_binds, 0)) {
             read_at = now;
             static char ini[INI_BUF_SIZE];
             char uval[96] = "", pval[96] = "F10", pgval[96] = "Gamepad_LeftShoulder+Gamepad_DPad_Up";
@@ -4295,6 +4299,8 @@ static DWORD WINAPI uk_thread(LPVOID unused) {
             pm_force_hide();
             continue;
         }
+        g_pm_game_hwnd = fg;
+        InterlockedExchange(&g_pm_game_fg, 1);
         WORD btn = 0; BYTE lt = 0, rt = 0; SHORT lx = 0, ly = 0, rx = 0, ry = 0;
         if (!g_hook_batch && (!g_xi_hooked[0] || !g_orig_setcursorpos)) coop_install_input_blocks();
         if (!xget && !g_xi_orig[0] && !g_xi_orig[1] && !g_xi_orig[2] && (binds[1].n || binds[2].n || binds[3].n || binds[4].n)) {
@@ -4384,7 +4390,9 @@ static int lp_member_count(unsigned long long lob) {
     return ((int (*)(void *, unsigned long long))vt[sn])(mm, lob);
 }
 static void pl_refresh(void) {
-    char path[MAX_PATH + 64], buf[4096] = "";
+    char path[MAX_PATH + 64];
+    static char buf[16384];
+    buf[0] = 0;
     snprintf(path, sizeof path, "%s..\\seamless_coop_settings.ini", g_dir);
     FILE *f = _fsopen(path, "rb", _SH_DENYNO);
     if (f) { size_t n = fread(buf, 1, sizeof buf - 1, f); buf[n] = 0; fclose(f); }
@@ -5259,6 +5267,13 @@ static DWORD WINAPI gs_close_later(LPVOID unused) {
 }
 static LRESULT CALLBACK gs_wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (coop_menu_blocks_input()) {
+        if (g_pm_open) {
+            if (m == WM_MOUSEWHEEL) { pm_on_wheel((short)HIWORD(w)); return 0; }
+            if (pm_is_editing_text()) {
+                if (m == WM_CHAR)    { pm_on_char((unsigned int)w); return 0; }
+                if (m == WM_KEYDOWN) { pm_on_keydown((UINT)w); return 0; }
+            }
+        }
         switch (m) {
         case WM_INPUT:
         case WM_MOUSEMOVE:
@@ -8515,8 +8530,10 @@ static DWORD WINAPI worker(LPVOID unused) {
                     strcmp(g_st_name[i], "ScenarioActor:TakeArticle") == 0 || strcmp(g_st_name[i], "ScenarioActor:LocalFadeInEx") == 0 ||
                     ((ini_is_on(wini, "guest_story_talk_host") || ini_eq(wini, "story_mode", "host")) && (strcmp(g_st_name[i], "ScenarioActor:SetProgressFlag") == 0 ||
                                                                  strcmp(g_st_name[i], "ScenarioManager:SetProgressFlag") == 0)) ||
-                    (ini_eq(wini, "story_mode", "host") && strcmp(g_st_name[i], "AppSaveManager:SetGameProgress") == 0))
+                    (ini_eq(wini, "story_mode", "host") && strcmp(g_st_name[i], "AppSaveManager:SetGameProgress") == 0)) {
                     install(g_st_name[i], g_st_addr[i], g_st_expect[i], g_st_det[i], (void **)&g_st_orig[i]);
+                    if (strcmp(g_st_name[i], "AppSaveManager:SetGameProgress") == 0) g_story_hooks_installed = 1;
+                }
         }
         if (have_wini && ini_is_on(wini, "trigger_trace")) {
             logf_("trigger trace: installing %d hooks (log only)", TT_N);
@@ -9292,6 +9309,33 @@ static void settings_apply(void) {
     }
     fclose(f);
     logf_("settings: seamless_coop_settings.ini read (%d settings, %d internal line(s) changed)", read, changed);
+}
+
+static void coop_apply_and_reload_settings(int *need_restart_story) {
+    if (need_restart_story) *need_restart_story = 0;
+    while (InterlockedCompareExchange(&g_st_apply_lock, 1, 0) != 0) Sleep(1);
+    settings_apply();
+    static char ini[INI_BUF_SIZE];
+    if (read_small_file("CoopNative.ini", ini, sizeof ini)) {
+        char mpv[16] = "";
+        if (ini_find_val(ini, "max_players", mpv, sizeof mpv)) {
+            long v = strtol(mpv, NULL, 10);
+            if (v < 2) v = 2; if (v > 4) v = 4;
+            InterlockedExchange(&g_max_players, (LONG)v);
+            snprintf(g_max_players_str, sizeof g_max_players_str, "%ld", v);
+        }
+        g_vote_on     = ini_is_on(ini, "teleport_vote") ? 1 : 0;
+        g_vote_hb     = ini_is_on(ini, "vote_home_base") ? 1 : 0;
+        g_mem_vote    = ini_is_on(ini, "memory_vote") ? 1 : 0;
+        g_rest_reload = ini_is_on(ini, "rest_reload") ? 1 : 0;
+        g_scene_gate  = -1;
+        if (need_restart_story && ini_eq(ini, "story_mode", "host") && !g_story_hooks_installed)
+            *need_restart_story = 1;
+    }
+    read_settings();
+    pl_refresh();
+    InterlockedExchange(&g_uk_reload_binds, 1);
+    InterlockedExchange(&g_st_apply_lock, 0);
 }
 
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved) {

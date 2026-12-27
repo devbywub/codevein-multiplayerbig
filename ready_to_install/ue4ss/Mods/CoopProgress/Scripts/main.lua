@@ -103,14 +103,16 @@ local function valid(o) return o ~= nil and try(function() return o:IsValid() en
 local function name(o) if not valid(o) then return "?" end return try(function() return o:GetFName():ToString() end) or "?" end
 
 local cfg = {enabled = "1", journal = "1", guest_rewards = "0", guest_progress = "0", host_publish = "0", solo_as_guest = "0"}
-local f = io.open(MOD_DIR .. "\\config.txt", "r")
-if f then
+local function readConfig()
+    local f = io.open(MOD_DIR .. "\\config.txt", "r")
+    if not f then return end
     for line in f:lines() do
         local k, v = line:match("^%s*([%w_]+)%s*=%s*([%w_]+)")
         if k then cfg[k] = v end
     end
     f:close()
 end
+readConfig()
 if cfg.enabled == "0" then log("disabled in config.txt"); return end
 
 -- one line per event, tab-separated: time, role, kind, details
@@ -847,6 +849,7 @@ function coopLoopGT(ms, body)
     return false
 end
 coopLoopGT(DIFF_S * 1000, function()
+        pcall(readConfig)
         pcall(gateDropCheck)
         if #heldQueue > 0 then pcall(gateApply) end
         if backupDone == nil and isGuestSide() and (cfg.guest_progress == "1" or cfg.guest_rewards == "1") and localPawn() then
