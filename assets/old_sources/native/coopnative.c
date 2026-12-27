@@ -4249,7 +4249,7 @@ static DWORD WINAPI uk_thread(LPVOID unused) {
         static const char *const clr[] = {
             "CoopNative.unstuck", "CoopNative.partymenu", "CoopNative.emotemenu", "CoopNative.emoteopen",
             "CoopNative.emotekey", "CoopNative.emotewheel", "CoopNative.partyhud", "CoopNative.partyopen",
-            "CoopNative.partyvol", "CoopNative.partydata", "CoopNative.partyaction"
+            "CoopNative.partyvol", "CoopNative.partydata", "CoopNative.partyaction", "CoopNative.giveweapons"
         };
         char sp[MAX_PATH + 40];
         for (size_t i = 0; i < sizeof clr / sizeof clr[0]; i++) {
@@ -8343,7 +8343,7 @@ static void clear_stale_files(void) {
         "CoopNative.scenegate", "CoopNative.bcend", "CoopNative.memlift", "CoopNative.memreq",
         "CoopNative.restseen", "CoopNative.saveblock", "CoopNative.unstuck", "CoopNative.partymenu",
         "CoopNative.emotemenu", "CoopNative.emoteopen", "CoopNative.emotekey", "CoopNative.emotewheel", "CoopNative.partyhud",
-        "CoopNative.partyopen", "CoopNative.partyvol", "CoopNative.partydata", "CoopNative.partyaction",
+        "CoopNative.partyopen", "CoopNative.partyvol", "CoopNative.partydata", "CoopNative.partyaction", "CoopNative.giveweapons",
         "CoopNative.discord", "CoopNative.discordjoin", "CoopNative.discordnotice"
     };
     char p[MAX_PATH + 32];
@@ -9295,6 +9295,9 @@ static void settings_apply(void) {
             char mps[8]; snprintf(mps, sizeof mps, "%ld", mp);
             changed += st_set(ini, "CoopNative.ini", "max_players", mps, key);
             changed += st_set(sl, "CoopSeamless config.txt", "max_players", mps, key);
+        } else if (!_stricmp(key, "debug_mode")) {
+            ST_NEED_ONOFF();
+            logf_("settings: debug_mode = %s", b ? "on" : "off");
         } else if (!_stricmp(key, "cooperative_password")) {
             logf_("settings: cooperative_password %s (CoopSeamless sets it as the game's matchmaking password)", *val ? "given" : "empty: the game's own setting stays");
         } else if (!_stricmp(key, "enemy_health_per_player") || !_stricmp(key, "enemy_damage_per_player") ||

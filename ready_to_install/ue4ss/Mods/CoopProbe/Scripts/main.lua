@@ -12969,6 +12969,65 @@ function MP.applyDiffPreset(idx)
     pcall(difficultyTick)
 end
 
+function MP.giveDebugWeapons(world)
+    local gp = WIN64 .. "\\plugins\\CoopNative.giveweapons"
+    local gf = io.open(gp, "r")
+    if not gf then return end
+    local reqs = {}
+    for line in gf:lines() do
+        local gr, pth, dname = line:match("^(%d+)|([^|]+)|(.*)$")
+        if pth and pth ~= "" then
+            reqs[#reqs + 1] = { grind = tonumber(gr) or 0, path = pth, name = (dname and dname ~= "") and dname or pth }
+        end
+    end
+    gf:close(); os.remove(gp)
+    if #reqs == 0 then return end
+    if not world then
+        log("debug weapons: ignored on title screen (load a save first)")
+        return
+    end
+    local pc = localPC()
+    local mine = valid(pc) and try(function() return pc.Pawn end) or nil
+    local helper = StaticFindObject("/Script/Extensions.Default__CharacterHelper")
+    if not (valid(mine) and valid(helper)) then
+        log("debug weapons: no active player pawn or CharacterHelper")
+        hudNotice("Debug: Load into the world first to receive weapons", 3.5)
+        return
+    end
+    local given, failed, lastName, lastGrind = 0, 0, "", 0
+    for _, req in ipairs(reqs) do
+        local g = math.max(0, math.min(10, req.grind))
+        local a = StaticFindObject(req.path)
+        if not valid(a) then pcall(function() a = LoadAsset(req.path) end) end
+        if not valid(a) then
+            local pkg = req.path:gsub("%.[^.]+$", "")
+            pcall(function() a = LoadAsset(pkg) end)
+        end
+        if valid(a) then
+            local ok, err = pcall(function() helper:UpdateWeaponInventoryInfo(mine, a, 1, 0, g, false) end)
+            if ok then
+                given = given + 1
+                lastName = req.name
+                lastGrind = g
+                log(string.format("debug weapons: granted %s (+%d) [%s]", req.name, g, req.path))
+            else
+                failed = failed + 1
+                log(string.format("debug weapons: FAILED %s -> %s", req.name, tostring(err):sub(1, 120)))
+            end
+        else
+            failed = failed + 1
+            log(string.format("debug weapons: asset not found [%s]", req.path))
+        end
+    end
+    if given == 1 then
+        hudNotice(string.format("Debug: Added %s (+%d)", lastName, lastGrind), 3.5)
+    elseif given > 1 then
+        hudNotice(string.format("Debug: Added %d weapons (+%d)", given, lastGrind), 3.5)
+    elseif failed > 0 then
+        hudNotice("Debug: Could not load selected weapon asset", 3.5)
+    end
+end
+
 function MP.partyMenuTick(world)
     pcall(MP.partyMenuSyncData, world)
     local now = os.clock()
@@ -12995,6 +13054,8 @@ function MP.partyMenuTick(world)
                 MP.partyDataAt = -1000
                 if world then pcall(difficultyTick) end
                 log("mod settings: reloaded live settings from seamless_coop_settings.ini")
+            elseif act == "giveweapons" then
+                pcall(MP.giveDebugWeapons, world)
             elseif act == "flush_keys" then
                 if valid(pc) then pcall(function() pc:FlushPressedKeys() end) end
             elseif act == "summon" then

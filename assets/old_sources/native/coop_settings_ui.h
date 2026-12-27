@@ -28,6 +28,7 @@ typedef struct {
     char menu_key_raw[32];     // preserved key string
     int  unstuck_key_idx;      // index into g_ms_unstuck_keys (-1 if custom)
     char unstuck_key_raw[32];  // preserved key string
+    int  debug_mode;           // 0=off, 1=on (shows DEBUG tab with weapon spawner)
 } coop_ms_t;
 
 enum {
@@ -53,6 +54,7 @@ enum {
     MS_IT_AUDIO_VOL,
     MS_IT_MENU_KEY,
     MS_IT_UNSTUCK_KEY,
+    MS_IT_DEBUG_MODE,
     MS_IT_COUNT
 };
 
@@ -63,7 +65,7 @@ typedef struct {
     const WCHAR *desc;
 } ms_row_t;
 
-#define MS_ROW_COUNT 27
+#define MS_ROW_COUNT 28
 static const ms_row_t g_ms_rows[MS_ROW_COUNT] = {
     { 1, -1,                  L"SESSION",              L"" },
     { 0, MS_IT_MAX_PLAYERS,   L"Max Players",          L"Lobby size including host (2 to 4 players). Applied on next lobby." },
@@ -96,6 +98,7 @@ static const ms_row_t g_ms_rows[MS_ROW_COUNT] = {
     { 0, MS_IT_AUDIO_VOL,     L"Audio Volume",         L"In-game custom audio volume (0% to 100%)." },
     { 0, MS_IT_MENU_KEY,      L"Menu Key",             L"Keyboard key to open this overlay menu (gamepad: LB + D-Pad Up)." },
     { 0, MS_IT_UNSTUCK_KEY,   L"Unstuck Key",          L"Keyboard key to bring a stuck guest next to the host." },
+    { 0, MS_IT_DEBUG_MODE,    L"Debug Mode",           L"Unlock the DEBUG tab in this menu (give selected weapons). Off by default." },
 };
 
 static const char *const g_ms_menu_keys[6]    = { "F10", "F9", "F11", "F12", "Insert", "Home" };
@@ -153,6 +156,7 @@ static void ms_set_defaults(coop_ms_t *c) {
     strcpy(c->menu_key_raw, "F10");
     c->unstuck_key_idx      = 0;
     strcpy(c->unstuck_key_raw, "F8");
+    c->debug_mode           = 0;
 }
 
 static int ms_parse_bool(const char *v, int def) {
@@ -237,6 +241,8 @@ static void ms_load(coop_ms_t *c) {
             snprintf(c->unstuck_key_raw, sizeof c->unstuck_key_raw, "%s", *v ? v : "F8");
             c->unstuck_key_idx = -1;
             for (int i = 0; i < 7; i++) if (!_stricmp(c->unstuck_key_raw, g_ms_unstuck_keys[i])) { c->unstuck_key_idx = i; break; }
+        } else if (!_stricmp(k, "debug_mode")) {
+            c->debug_mode = ms_parse_bool(v, 0);
         }
     }
     fclose(f);
@@ -278,7 +284,7 @@ static int ms_save_and_apply(const coop_ms_t *c) {
     const char *v_sm = (c->story_mode == 1) ? "off" : "host";
     const char *v_sg = (c->story_scene_gate == 1) ? "warn" : ((c->story_scene_gate == 2) ? "off" : "block");
 
-    struct { const char *k; const char *v; int seen; } kvs[21] = {
+    struct { const char *k; const char *v; int seen; } kvs[22] = {
         { "max_players",             s_maxp, 0 },
         { "cooperative_password",    c->password, 0 },
         { "auto_host",               v_ah, 0 },
@@ -300,6 +306,7 @@ static int ms_save_and_apply(const coop_ms_t *c) {
         { "emote_volume",            s_vol, 0 },
         { "party_menu_key",          c->menu_key_raw, 0 },
         { "unstuck_key",             c->unstuck_key_raw, 0 },
+        { "debug_mode",              c->debug_mode ? "on" : "off", 0 },
     };
 
     const char *nl = strstr(inbuf, "\r\n") ? "\r\n" : "\n";
@@ -321,7 +328,7 @@ static int ms_save_and_apply(const coop_ms_t *c) {
                 const char *ke = eq;
                 while (ke > q && (ke[-1] == ' ' || ke[-1] == '\t')) ke--;
                 size_t klen = (size_t)(ke - q);
-                for (int i = 0; i < 21; i++) {
+                for (int i = 0; i < 22; i++) {
                     if (strlen(kvs[i].k) == klen && _strnicmp(q, kvs[i].k, klen) == 0) {
                         matched = i;
                         break;
@@ -352,7 +359,7 @@ static int ms_save_and_apply(const coop_ms_t *c) {
     }
 
     // Append any missing keys cleanly
-    for (int i = 0; i < 21; i++) {
+    for (int i = 0; i < 22; i++) {
         if (!kvs[i].seen && out_n + 128 < sizeof outbuf) {
             if (out_n > 0 && outbuf[out_n - 1] != '\n')
                 out_n += (size_t)snprintf(outbuf + out_n, sizeof outbuf - out_n, "%s", nl);
@@ -435,6 +442,7 @@ static void ms_format_value(const coop_ms_t *c, int item_id, WCHAR *out, size_t 
         if (!_stricmp(c->unstuck_key_raw, "off")) wcscpy(out, L"Off");
         else emw_to_wide(c->unstuck_key_raw, out, (int)n);
         break;
+    case MS_IT_DEBUG_MODE:     wcscpy(out, c->debug_mode ? L"On" : L"Off"); break;
     default: out[0] = 0; break;
     }
 }
@@ -518,6 +526,7 @@ static int ms_step_item(coop_ms_t *c, int item_id, int delta) {
         c->unstuck_key_idx = (c->unstuck_key_idx < 0) ? 0 : ((c->unstuck_key_idx + delta + 7) % 7);
         snprintf(c->unstuck_key_raw, sizeof c->unstuck_key_raw, "%s", g_ms_unstuck_keys[c->unstuck_key_idx]);
         break;
+    case MS_IT_DEBUG_MODE:     c->debug_mode = !c->debug_mode; break;
     default: return 0;
     }
     InterlockedExchange(&g_ms_unsaved, 1);

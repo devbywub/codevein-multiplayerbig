@@ -4,6 +4,7 @@
 #pragma once
 
 #include "coop_settings_ui.h"
+#include "coop_weapons.h"
 
 #define PM_BASE_W 560
 #define PM_BASE_H 880
@@ -16,6 +17,9 @@
 #define MS_LIST_Y 110.0f
 #define MS_ROW_H  50.0f
 #define MS_VISIBLE_ROWS 11
+
+#define DBG_LIST_Y 206.0f
+#define DBG_ROW_H  47.0f
 
 typedef struct {
     char name[64];
@@ -75,12 +79,19 @@ static const pm_rect_t g_pm_hit[PM_HIT_COUNT] = {
     {  28, 538, 504, 34 }, // 9: Full-width volume track
 };
 
-static const pm_rect_t g_pm_tab_rect[2] = {
-    {  28, 60, 150, 38 },  // Tab 0: LOBBY
-    { 196, 60, 224, 38 },  // Tab 1: MOD SETTINGS
+static const pm_rect_t g_pm_tab_rect[3] = {
+    {  28, 60,  98, 38 },  // Tab 0: LOBBY
+    { 138, 60, 152, 38 },  // Tab 1: SETTINGS
+    { 302, 60, 110, 38 },  // Tab 2: DEBUG (shown when debug_mode = on)
 };
 static const pm_rect_t g_ms_btn_save  = {  28, 750, 304, 56 };
 static const pm_rect_t g_ms_btn_close = { 346, 750, 186, 56 };
+
+static const pm_rect_t g_dbg_btn_give  = {  28, 750, 248, 56 };
+static const pm_rect_t g_dbg_btn_clear = { 288, 750, 116, 56 };
+static const pm_rect_t g_dbg_btn_close = { 416, 750, 116, 56 };
+static const pm_rect_t g_dbg_grind_dec = { 340, 154,  48, 42 };
+static const pm_rect_t g_dbg_grind_inc = { 476, 154,  56, 42 };
 
 static const WCHAR *const g_pm_diff_name[5] = {
     L"Vanilla  (1.0x)",
@@ -188,28 +199,70 @@ static void pm_ms_move(int dir) {
     }
 }
 
+static int pm_tab_count(void) {
+    return g_ms_cfg.debug_mode ? 3 : 2;
+}
+
 static void pm_switch_tab(int tab) {
+    int ntabs = pm_tab_count();
     if (tab < 0) tab = 0;
-    if (tab > 1) tab = 1;
+    if (tab >= ntabs) tab = ntabs - 1;
     if (g_ms_edit_active) ms_finish_edit(1);
     if (tab == 1 && !g_ms_unsaved) ms_load(&g_ms_cfg);
+    if (tab == 2 && g_dbg_filtered_n == 0) dbg_rebuild_filter();
     InterlockedExchange(&g_pm_tab, tab);
     InterlockedExchange(&g_pm_hover, -1);
     InterlockedExchange(&g_pm_ms_hover, -1);
+    InterlockedExchange(&g_dbg_hover, -1);
     InterlockedExchange(&g_pm_dirty, 1);
+}
+
+static void pm_step_tab(int delta) {
+    int ntabs = pm_tab_count();
+    int next = ((int)g_pm_tab + delta + ntabs) % ntabs;
+    pm_switch_tab(next);
 }
 
 static void pm_open_overlay(int start_tab) {
     em_wheel_force_hide();
     ms_load(&g_ms_cfg);
+    dbg_rebuild_filter();
     pm_roster_t r; pm_read_roster(&r);
+    int ntabs = pm_tab_count();
+    if (start_tab >= ntabs) start_tab = ntabs - 1;
     InterlockedExchange(&g_pm_tab, start_tab);
     InterlockedExchange(&g_pm_focus, r.can_diff ? 0 : 1);
     InterlockedExchange(&g_ms_row_sel, 1);
     InterlockedExchange(&g_ms_scroll, 0);
     InterlockedExchange(&g_pm_hover, -1);
     InterlockedExchange(&g_pm_ms_hover, -1);
+    InterlockedExchange(&g_dbg_hover, -1);
     InterlockedExchange(&g_pm_open, 1);
+    InterlockedExchange(&g_pm_dirty, 1);
+}
+
+static void pm_dbg_move(int dir) {
+    if (g_dbg_filtered_n <= 0) return;
+    int next = ((int)g_dbg_sel + dir + g_dbg_filtered_n) % g_dbg_filtered_n;
+    InterlockedExchange(&g_dbg_sel, next);
+    dbg_ensure_visible(next);
+    InterlockedExchange(&g_pm_dirty, 1);
+}
+
+static void pm_dbg_toggle_sel(void) {
+    if (g_dbg_filtered_n <= 0) return;
+    int s = (int)g_dbg_sel;
+    if (s < 0 || s >= g_dbg_filtered_n) return;
+    int wi = g_dbg_filtered[s];
+    g_dbg_checked[wi] = g_dbg_checked[wi] ? 0 : 1;
+    InterlockedExchange(&g_pm_dirty, 1);
+}
+
+static void pm_dbg_give_now(void) {
+    pm_roster_t r; pm_read_roster(&r);
+    if (dbg_write_give_request(r.on_title) > 0) {
+        pm_write_action("giveweapons");
+    }
     InterlockedExchange(&g_pm_dirty, 1);
 }
 
@@ -287,12 +340,21 @@ static void pm_on_keydown(UINT vk) {
 }
 
 static void pm_on_wheel(int delta) {
-    if (!g_pm_open || g_pm_tab != 1 || g_ms_edit_active) return;
-    int scr = (int)g_ms_scroll + (delta > 0 ? -2 : 2);
-    if (scr < 0) scr = 0;
-    if (scr > MS_ROW_COUNT - MS_VISIBLE_ROWS) scr = MS_ROW_COUNT - MS_VISIBLE_ROWS;
-    InterlockedExchange(&g_ms_scroll, scr);
-    InterlockedExchange(&g_pm_dirty, 1);
+    if (!g_pm_open || g_ms_edit_active) return;
+    if (g_pm_tab == 1) {
+        int scr = (int)g_ms_scroll + (delta > 0 ? -2 : 2);
+        if (scr < 0) scr = 0;
+        if (scr > MS_ROW_COUNT - MS_VISIBLE_ROWS) scr = MS_ROW_COUNT - MS_VISIBLE_ROWS;
+        InterlockedExchange(&g_ms_scroll, scr);
+        InterlockedExchange(&g_pm_dirty, 1);
+    } else if (g_pm_tab == 2) {
+        int max_scr = g_dbg_filtered_n > DBG_VISIBLE_ROWS ? (g_dbg_filtered_n - DBG_VISIBLE_ROWS) : 0;
+        int scr = (int)g_dbg_scroll + (delta > 0 ? -2 : 2);
+        if (scr < 0) scr = 0;
+        if (scr > max_scr) scr = max_scr;
+        InterlockedExchange(&g_dbg_scroll, scr);
+        InterlockedExchange(&g_pm_dirty, 1);
+    }
 }
 
 // ---- Main Menu Floating "MOD SETTINGS" Trigger Rendering ----
@@ -408,7 +470,8 @@ static void pm_render(HDC memdc, const pm_roster_t *r, int w_px, int h_px, float
 
     // ---- Header ----
     gp_rectf_t r_tit = { pad, 18.0f * s, 320.0f * s, 38.0f * s };
-    if (f_title) g_gp.DrawStr(g, (tab == 1) ? L"MOD SETTINGS" : L"CO-OP LOBBY", -1, f_title, &r_tit, sf_l, br_white);
+    const WCHAR *tit = (tab == 2) ? L"DEBUG WEAPONS" : ((tab == 1) ? L"MOD SETTINGS" : L"CO-OP LOBBY");
+    if (f_title) g_gp.DrawStr(g, tit, -1, f_title, &r_tit, sf_l, br_white);
 
     WCHAR wst[64];
     if (r->on_title) wcscpy(wst, L"MAIN MENU");
@@ -417,20 +480,25 @@ static void pm_render(HDC memdc, const pm_roster_t *r, int w_px, int h_px, float
     gp_rectf_t r_st = { W - pad - 200.0f * s, 22.0f * s, 200.0f * s, 32.0f * s };
     if (f_sec) g_gp.DrawStr(g, wst, -1, f_sec, &r_st, sf_r, br_beige);
 
-    // ---- Minimal Tab Strip (LOBBY | MOD SETTINGS) ----
+    // ---- Minimal Tab Strip (LOBBY | SETTINGS | [DEBUG]) ----
     {
         int t0_h = (mhov == 200);
         int t1_h = (mhov == 201);
+        int t2_h = (mhov == 202);
         gp_rectf_t rt0 = { g_pm_tab_rect[0].x * s, g_pm_tab_rect[0].y * s, g_pm_tab_rect[0].w * s, g_pm_tab_rect[0].h * s };
         gp_rectf_t rt1 = { g_pm_tab_rect[1].x * s, g_pm_tab_rect[1].y * s, g_pm_tab_rect[1].w * s, g_pm_tab_rect[1].h * s };
-        gp_rectf_t rth = { W - pad - 120.0f * s, 62.0f * s, 120.0f * s, 34.0f * s };
+        gp_rectf_t rt2 = { g_pm_tab_rect[2].x * s, g_pm_tab_rect[2].y * s, g_pm_tab_rect[2].w * s, g_pm_tab_rect[2].h * s };
+        gp_rectf_t rth = { W - pad - 108.0f * s, 62.0f * s, 108.0f * s, 34.0f * s };
         if (f_sec) {
             g_gp.DrawStr(g, L"LOBBY", -1, f_sec, &rt0, sf_l, (tab == 0 || t0_h) ? br_white : br_muted);
-            g_gp.DrawStr(g, g_ms_unsaved ? L"MOD SETTINGS *" : L"MOD SETTINGS", -1, f_sec, &rt1, sf_l, (tab == 1 || t1_h) ? br_white : br_muted);
+            g_gp.DrawStr(g, g_ms_unsaved ? L"SETTINGS *" : L"SETTINGS", -1, f_sec, &rt1, sf_l, (tab == 1 || t1_h) ? br_white : br_muted);
+            if (g_ms_cfg.debug_mode)
+                g_gp.DrawStr(g, L"DEBUG", -1, f_sec, &rt2, sf_l, (tab == 2 || t2_h) ? br_white : br_muted);
         }
         if (f_hint) g_gp.DrawStr(g, L"LB / RB", -1, f_hint, &rth, sf_r, br_dim);
-        if (tab == 0) pm_fill_rect(g, br_beige, g_pm_tab_rect[0].x * s, 96.5f * s, 96.0f * s, 2.5f * s);
-        else          pm_fill_rect(g, br_beige, g_pm_tab_rect[1].x * s, 96.5f * s, 148.0f * s, 2.5f * s);
+        if (tab == 0)      pm_fill_rect(g, br_beige, g_pm_tab_rect[0].x * s, 96.5f * s, 72.0f * s, 2.5f * s);
+        else if (tab == 1) pm_fill_rect(g, br_beige, g_pm_tab_rect[1].x * s, 96.5f * s, 108.0f * s, 2.5f * s);
+        else               pm_fill_rect(g, br_beige, g_pm_tab_rect[2].x * s, 96.5f * s, 76.0f * s, 2.5f * s);
     }
     pm_fill_rect(g, br_edge, pad, 99.0f * s, iw, 1.2f * s);
 
@@ -561,7 +629,7 @@ static void pm_render(HDC memdc, const pm_roster_t *r, int w_px, int h_px, float
         gp_rectf_t r_ft = { pad, H - 44.0f * s, iw, 34.0f * s };
         if (f_hint) g_gp.DrawStr(g, L"\x25B2\x25BC Move   \x00B7   \x25C4\x25BA Adjust   \x00B7   A Select   \x00B7   LB/RB Tab   \x00B7   B Close",
                                  -1, f_hint, &r_ft, sf_c, br_muted);
-    } else {
+    } else if (tab == 1) {
         // ============================================================
         // TAB 1: MOD SETTINGS (Scrollable, Live Apply)
         // ============================================================
@@ -663,6 +731,133 @@ static void pm_render(HDC memdc, const pm_roster_t *r, int w_px, int h_px, float
         pm_fill_rect(g, br_line, pad, H - 50.0f * s, iw, 1.0f * s);
         gp_rectf_t r_ft = { pad, H - 44.0f * s, iw, 34.0f * s };
         if (f_hint) g_gp.DrawStr(g, L"\x25B2\x25BC Move   \x00B7   \x25C4\x25BA Change   \x00B7   A Edit/Toggle   \x00B7   Y Save   \x00B7   B Close",
+                                 -1, f_hint, &r_ft, sf_c, br_muted);
+    } else {
+        // ============================================================
+        // TAB 2: DEBUG — GIVE SELECTED WEAPONS (74 Verified Weapons)
+        // ============================================================
+        if (g_dbg_filtered_n == 0) dbg_rebuild_filter();
+        int dhov = (int)g_dbg_hover;
+        int cur_cat = (int)g_dbg_cat;
+        int grind = (int)g_dbg_grind;
+        int sel = (int)g_dbg_sel;
+        int scr = (int)g_dbg_scroll;
+        int nfilt = g_dbg_filtered_n;
+        int max_scr = nfilt > DBG_VISIBLE_ROWS ? (nfilt - DBG_VISIBLE_ROWS) : 0;
+        if (scr < 0) scr = 0; if (scr > max_scr) scr = max_scr;
+
+        // Category Filter Strip (y = 108..146)
+        float cw = iw / (float)WCAT_COUNT;
+        for (int c = 0; c < WCAT_COUNT; c++) {
+            float cx = pad + c * cw;
+            int is_c = (c == cur_cat);
+            int is_ch = (dhov == 110 + c);
+            if (is_c) pm_fill_rect(g, br_sel, cx, 110.0f * s, cw, 34.0f * s);
+            gp_rectf_t rcat = { cx, 110.0f * s, cw, 34.0f * s };
+            if (f_hint) g_gp.DrawStr(g, g_wcat_label[c], -1, f_hint, &rcat, sf_c, (is_c || is_ch) ? br_white : br_muted);
+            if (is_c) pm_fill_rect(g, br_beige, cx + 6.0f * s, 142.0f * s, cw - 12.0f * s, 2.0f * s);
+        }
+
+        // Upgrade Level Strip (y = 152..196)
+        gp_rectf_t r_gl = { pad, 154.0f * s, 280.0f * s, 40.0f * s };
+        if (f_sec) g_gp.DrawStr(g, L"UPGRADE LEVEL   (\x25C4\x25BA)", -1, f_sec, &r_gl, sf_l, br_beige);
+        gp_rectf_t r_gL = { g_dbg_grind_dec.x * s, 154.0f * s, g_dbg_grind_dec.w * s, 40.0f * s };
+        gp_rectf_t r_gV = { 388.0f * s, 154.0f * s, 88.0f * s, 40.0f * s };
+        gp_rectf_t r_gR = { g_dbg_grind_inc.x * s, 154.0f * s, g_dbg_grind_inc.w * s, 40.0f * s };
+        WCHAR wgr[16]; swprintf(wgr, 16, L"+%d", grind);
+        if (f_row) {
+            g_gp.DrawStr(g, L"\x2039", -1, f_row, &r_gL, sf_c, (dhov == 120) ? br_white : br_beige);
+            g_gp.DrawStr(g, wgr,       -1, f_row, &r_gV, sf_c, br_white);
+            g_gp.DrawStr(g, L"\x203A", -1, f_row, &r_gR, sf_c, (dhov == 121) ? br_white : br_beige);
+        }
+        pm_fill_rect(g, br_line, pad, 198.0f * s, iw, 1.0f * s);
+
+        // Scrollable Weapon Multi-Select List (10 visible rows)
+        for (int vi = 0; vi < DBG_VISIBLE_ROWS; vi++) {
+            int fi = scr + vi;
+            if (fi >= nfilt) break;
+            int wi = g_dbg_filtered[fi];
+            const dbg_weapon_t *wpn = &g_dbg_weapons[wi];
+            int checked = g_dbg_checked[wi] ? 1 : 0;
+            int is_sel = (fi == sel) || (dhov == vi);
+            float ry = (DBG_LIST_Y + vi * DBG_ROW_H) * s;
+            float rh = DBG_ROW_H * s;
+
+            if (is_sel) {
+                pm_fill_rect(g, checked ? br_sel2 : br_sel, 0, ry, W - 10.0f * s, rh);
+                pm_fill_rect(g, checked ? br_white : br_beige, 0, ry, 4.0f * s, rh);
+            } else if (checked) {
+                pm_fill_rect(g, br_sel, 0, ry, W - 10.0f * s, rh);
+            }
+
+            // Minimal geometric checkbox (no icons, pure warm beige hairlines + solid inner fill when selected)
+            float bx0 = pad, by0 = ry + (rh - 16.0f * s) * 0.5f, bsz = 16.0f * s;
+            void *cb_br = (checked || is_sel) ? br_white : br_muted;
+            pm_fill_rect(g, cb_br, bx0, by0, bsz, 1.5f * s);
+            pm_fill_rect(g, cb_br, bx0, by0 + bsz - 1.5f * s, bsz, 1.5f * s);
+            pm_fill_rect(g, cb_br, bx0, by0, 1.5f * s, bsz);
+            pm_fill_rect(g, cb_br, bx0 + bsz - 1.5f * s, by0, 1.5f * s, bsz);
+            if (checked) pm_fill_rect(g, br_beige, bx0 + 3.5f * s, by0 + 3.5f * s, bsz - 7.0f * s, bsz - 7.0f * s);
+
+            gp_rectf_t r_wn = { pad + 28.0f * s, ry, iw - 96.0f * s, rh };
+            gp_rectf_t r_wt = { W - pad - 62.0f * s, ry, 52.0f * s, rh };
+            if (f_srow) g_gp.DrawStr(g, wpn->name, -1, f_srow, &r_wn, sf_l, (is_sel || checked) ? br_white : br_beige);
+            if (f_hint) g_gp.DrawStr(g, g_wcat_short[wpn->cat], -1, f_hint, &r_wt, sf_r, is_sel ? br_beige : br_dim);
+        }
+
+        // Scrollbar
+        if (nfilt > DBG_VISIBLE_ROWS) {
+            float sbx = W - 14.0f * s, sby = (DBG_LIST_Y + 4.0f) * s, sbh = (DBG_VISIBLE_ROWS * DBG_ROW_H - 8.0f) * s;
+            pm_fill_rect(g, br_track, sbx, sby, 3.5f * s, sbh);
+            float thumb_h = sbh * ((float)DBG_VISIBLE_ROWS / (float)nfilt);
+            if (thumb_h < 24.0f * s) thumb_h = 24.0f * s;
+            float thumb_y = sby + (sbh - thumb_h) * ((float)scr / (float)max_scr);
+            pm_fill_rect(g, br_beige, sbx, thumb_y, 3.5f * s, thumb_h);
+        }
+
+        // Summary & Status Area
+        pm_fill_rect(g, br_line, pad, 682.0f * s, iw, 1.0f * s);
+        int ccnt = dbg_checked_count();
+        WCHAR wsum[128];
+        if (ccnt > 0) swprintf(wsum, 128, L"%d weapon%s selected  \x00B7  Upgrade +%d  \x00B7  Click or [A] to toggle", ccnt, ccnt == 1 ? L"" : L"s", grind);
+        else          swprintf(wsum, 128, L"0 selected  \x00B7  [A] Select multiple, or [Y] to give highlighted (+%d)", grind);
+        gp_rectf_t r_sum = { pad, 690.0f * s, iw, 24.0f * s };
+        if (f_sub) g_gp.DrawStr(g, wsum, -1, f_sub, &r_sum, sf_l, br_muted);
+
+        WCHAR dst[128] = L"";
+        int show_dst = (g_dbg_status_until && GetTickCount64() < g_dbg_status_until);
+        if (show_dst) { wcsncpy(dst, g_dbg_status, 127); dst[127] = 0; }
+        else if (r->on_title) wcscpy(dst, L"Load a save first — weapons are added directly to your inventory");
+        else wcscpy(dst, L"Debug option — weapons are added directly to your inventory");
+        gp_rectf_t r_dst = { pad, 718.0f * s, iw, 24.0f * s };
+        if (f_hint) g_gp.DrawStr(g, dst, -1, f_hint, &r_dst, sf_l, show_dst ? br_white : br_dim);
+
+        // Action Bar: GIVE SELECTED [Y] | CLEAR | CLOSE [B]
+        float sy = g_dbg_btn_give.y * s, sh = g_dbg_btn_give.h * s;
+        int hg = (dhov == 100), hcl = (dhov == 101), hco = (dhov == 102);
+        pm_fill_rect(g, (hg || ccnt > 0) ? br_sel2 : br_sel, g_dbg_btn_give.x * s, sy, g_dbg_btn_give.w * s, sh);
+        pm_fill_rect(g, (hg || ccnt > 0) ? br_white : br_beige, g_dbg_btn_give.x * s, sy, 4.0f * s, sh);
+        WCHAR wgive[48];
+        if (ccnt > 0) swprintf(wgive, 48, L"GIVE (%d)   [Y]", ccnt);
+        else          wcscpy(wgive, L"GIVE WEAPON   [Y]");
+        gp_rectf_t r_bg = { g_dbg_btn_give.x * s, sy, g_dbg_btn_give.w * s, sh };
+        if (f_row) g_gp.DrawStr(g, wgive, -1, f_row, &r_bg, sf_c, r->on_title ? br_dim : ((hg || ccnt > 0) ? br_white : br_beige));
+
+        pm_fill_rect(g, hcl ? br_sel : br_track, g_dbg_btn_clear.x * s, sy, g_dbg_btn_clear.w * s, sh);
+        pm_fill_rect(g, br_line, g_dbg_btn_clear.x * s, sy, g_dbg_btn_clear.w * s, 1.0f * s);
+        pm_fill_rect(g, br_line, g_dbg_btn_clear.x * s, sy + sh - 1.0f * s, g_dbg_btn_clear.w * s, 1.0f * s);
+        gp_rectf_t r_bcl = { g_dbg_btn_clear.x * s, sy, g_dbg_btn_clear.w * s, sh };
+        if (f_row) g_gp.DrawStr(g, L"CLEAR", -1, f_row, &r_bcl, sf_c, ccnt > 0 ? (hcl ? br_white : br_beige) : br_dim);
+
+        pm_fill_rect(g, hco ? br_sel : br_track, g_dbg_btn_close.x * s, sy, g_dbg_btn_close.w * s, sh);
+        pm_fill_rect(g, br_line, g_dbg_btn_close.x * s, sy, g_dbg_btn_close.w * s, 1.0f * s);
+        pm_fill_rect(g, br_line, g_dbg_btn_close.x * s, sy + sh - 1.0f * s, g_dbg_btn_close.w * s, 1.0f * s);
+        gp_rectf_t r_bco = { g_dbg_btn_close.x * s, sy, g_dbg_btn_close.w * s, sh };
+        if (f_row) g_gp.DrawStr(g, L"CLOSE", -1, f_row, &r_bco, sf_c, hco ? br_white : br_muted);
+
+        pm_fill_rect(g, br_line, pad, H - 50.0f * s, iw, 1.0f * s);
+        gp_rectf_t r_ft = { pad, H - 44.0f * s, iw, 34.0f * s };
+        if (f_hint) g_gp.DrawStr(g, L"\x25B2\x25BC Move   \x00B7   A Toggle   \x00B7   \x25C4\x25BA +Lvl   \x00B7   X Category   \x00B7   Y Give   \x00B7   B Close",
                                  -1, f_hint, &r_ft, sf_c, br_muted);
     }
 
@@ -767,8 +962,9 @@ static LRESULT CALLBACK pm_wndproc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
         float bx = (float)(short)LOWORD(lp) / s;
         float by = (float)(short)HIWORD(lp) / s;
 
-        // Check tab bar clicks/hover first (always available on both tabs)
-        for (int t = 0; t < 2; t++) {
+        // Check tab bar clicks/hover first (LOBBY | SETTINGS | [DEBUG])
+        int ntabs = pm_tab_count();
+        for (int t = 0; t < ntabs; t++) {
             if (pm_pt_in_base(&g_pm_tab_rect[t], bx, by)) {
                 int tag = 200 + t;
                 if (msg == WM_MOUSEMOVE) {
@@ -804,7 +1000,7 @@ static LRESULT CALLBACK pm_wndproc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
             } else if (h >= 0) {
                 pm_activate_lobby_hit(h, bx);
             }
-        } else {
+        } else if (g_pm_tab == 1) {
             // MOD SETTINGS tab mouse handling
             int mh = -1;
             if (pm_pt_in_base(&g_ms_btn_save, bx, by)) mh = 100;
@@ -845,6 +1041,62 @@ static LRESULT CALLBACK pm_wndproc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
             } else if (g_ms_edit_active) {
                 ms_finish_edit(1);
                 InterlockedExchange(&g_pm_dirty, 1);
+            }
+        } else {
+            // DEBUG WEAPONS tab mouse handling
+            if (g_dbg_filtered_n == 0) dbg_rebuild_filter();
+            if (g_pm_ms_hover >= 200) { InterlockedExchange(&g_pm_ms_hover, -1); InterlockedExchange(&g_pm_dirty, 1); }
+            int dh = -1;
+            if (pm_pt_in_base(&g_dbg_btn_give, bx, by)) dh = 100;
+            else if (pm_pt_in_base(&g_dbg_btn_clear, bx, by)) dh = 101;
+            else if (pm_pt_in_base(&g_dbg_btn_close, bx, by)) dh = 102;
+            else if (pm_pt_in_base(&g_dbg_grind_dec, bx, by)) dh = 120;
+            else if (pm_pt_in_base(&g_dbg_grind_inc, bx, by)) dh = 121;
+            else if (by >= 108.0f && by <= 146.0f && bx >= 28.0f && bx <= PM_BASE_W - 28.0f) {
+                float cw = (PM_BASE_W - 56.0f) / (float)WCAT_COUNT;
+                int c = (int)((bx - 28.0f) / cw);
+                if (c >= 0 && c < WCAT_COUNT) dh = 110 + c;
+            } else if (by >= DBG_LIST_Y && by < DBG_LIST_Y + DBG_VISIBLE_ROWS * DBG_ROW_H && bx >= 10.0f && bx <= PM_BASE_W - 18.0f) {
+                int vi = (int)((by - DBG_LIST_Y) / DBG_ROW_H);
+                int fi = (int)g_dbg_scroll + vi;
+                if (vi >= 0 && vi < DBG_VISIBLE_ROWS && fi < g_dbg_filtered_n) dh = vi;
+            }
+            if (msg == WM_MOUSEMOVE) {
+                if (dh != (int)g_dbg_hover) {
+                    InterlockedExchange(&g_dbg_hover, dh);
+                    if (dh >= 0 && dh < DBG_VISIBLE_ROWS) {
+                        int fi = (int)g_dbg_scroll + dh;
+                        if (fi < g_dbg_filtered_n) InterlockedExchange(&g_dbg_sel, fi);
+                    }
+                    InterlockedExchange(&g_pm_dirty, 1);
+                }
+            } else if (dh == 100) {
+                pm_dbg_give_now();
+            } else if (dh == 101) {
+                dbg_clear_checked();
+                InterlockedExchange(&g_pm_dirty, 1);
+            } else if (dh == 102) {
+                pm_close_overlay();
+            } else if (dh == 120) {
+                int ng = (int)g_dbg_grind - 1; if (ng < 0) ng = 10;
+                InterlockedExchange(&g_dbg_grind, ng);
+                InterlockedExchange(&g_pm_dirty, 1);
+            } else if (dh == 121) {
+                int ng = (int)g_dbg_grind + 1; if (ng > 10) ng = 0;
+                InterlockedExchange(&g_dbg_grind, ng);
+                InterlockedExchange(&g_pm_dirty, 1);
+            } else if (dh >= 110 && dh < 110 + WCAT_COUNT) {
+                InterlockedExchange(&g_dbg_cat, dh - 110);
+                InterlockedExchange(&g_dbg_sel, 0);
+                InterlockedExchange(&g_dbg_scroll, 0);
+                dbg_rebuild_filter();
+                InterlockedExchange(&g_pm_dirty, 1);
+            } else if (dh >= 0 && dh < DBG_VISIBLE_ROWS) {
+                int fi = (int)g_dbg_scroll + dh;
+                if (fi < g_dbg_filtered_n) {
+                    InterlockedExchange(&g_dbg_sel, fi);
+                    pm_dbg_toggle_sel();
+                }
             }
         }
         return 0;
@@ -1097,8 +1349,8 @@ static void pm_poll(HWND game_hwnd, const uk_bind_t *kb_bind, const uk_bind_t *g
     if (!rise) return;
 
     if (rise & (1u << 5)) { pm_close_overlay(); return; }
-    if (rise & (1u << 7)) { pm_switch_tab(0); return; }
-    if (rise & (1u << 8)) { pm_switch_tab(1); return; }
+    if (rise & (1u << 7)) { pm_step_tab(-1); return; }
+    if (rise & (1u << 8)) { pm_step_tab(+1); return; }
 
     if (g_pm_tab == 0) {
         // LOBBY TAB navigation
@@ -1126,7 +1378,7 @@ static void pm_poll(HWND game_hwnd, const uk_bind_t *kb_bind, const uk_bind_t *g
             else if (foc == 4) pm_activate_lobby_hit(7, 0);
             else if (foc == 5) pm_activate_lobby_hit(8, 0);
         }
-    } else {
+    } else if (g_pm_tab == 1) {
         // MOD SETTINGS TAB navigation
         if (rise & (1u << 9)) { pm_save_settings_now(); return; }
         if (rise & (1u << 0)) { pm_ms_move(-1); return; }
@@ -1159,6 +1411,33 @@ static void pm_poll(HWND game_hwnd, const uk_bind_t *kb_bind, const uk_bind_t *g
                 ms_step_item(&g_ms_cfg, item, +1);
                 InterlockedExchange(&g_pm_dirty, 1);
             }
+        }
+    } else {
+        // DEBUG WEAPONS TAB navigation
+        if (rise & (1u << 9)) { pm_dbg_give_now(); return; }
+        if (rise & (1u << 0)) { pm_dbg_move(-1); return; }
+        if (rise & (1u << 1)) { pm_dbg_move(+1); return; }
+        if (rise & (1u << 2)) {
+            int ng = (int)g_dbg_grind - 1; if (ng < 0) ng = 10;
+            InterlockedExchange(&g_dbg_grind, ng);
+            InterlockedExchange(&g_pm_dirty, 1);
+            return;
+        }
+        if (rise & (1u << 3)) {
+            int ng = (int)g_dbg_grind + 1; if (ng > 10) ng = 0;
+            InterlockedExchange(&g_dbg_grind, ng);
+            InterlockedExchange(&g_pm_dirty, 1);
+            return;
+        }
+        if (rise & (1u << 4)) { pm_dbg_toggle_sel(); return; }
+        if (rise & (1u << 6)) {
+            int nc = ((int)g_dbg_cat + 1) % WCAT_COUNT;
+            InterlockedExchange(&g_dbg_cat, nc);
+            InterlockedExchange(&g_dbg_sel, 0);
+            InterlockedExchange(&g_dbg_scroll, 0);
+            dbg_rebuild_filter();
+            InterlockedExchange(&g_pm_dirty, 1);
+            return;
         }
     }
 }
