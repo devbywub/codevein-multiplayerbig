@@ -9325,6 +9325,57 @@ static void coop_apply_and_reload_settings(int *need_restart_story) {
     InterlockedExchange(&g_st_apply_lock, 0);
 }
 
+static void pakmods_sync(void) {
+    char src_dir[MAX_PATH], pat[MAX_PATH];
+    snprintf(src_dir, sizeof src_dir, "%sPakMods", g_dir);
+    DWORD attr = GetFileAttributesA(src_dir);
+    if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) return;
+
+    // g_dir = <Game>\CodeVein\Binaries\Win64\plugins\ -> strip 3 components -> <Game>\CodeVein
+    char cv_root[MAX_PATH];
+    snprintf(cv_root, sizeof cv_root, "%s", g_dir);
+    size_t len = strlen(cv_root);
+    if (len && cv_root[len - 1] == '\\') cv_root[--len] = 0;
+    for (int i = 0; i < 3; i++) {
+        char *bs = strrchr(cv_root, '\\');
+        if (!bs) return;
+        *bs = 0;
+    }
+    char paks_dir[MAX_PATH], dst_dir[MAX_PATH];
+    snprintf(paks_dir, sizeof paks_dir, "%s\\Content\\Paks", cv_root);
+    DWORD pa = GetFileAttributesA(paks_dir);
+    if (pa == INVALID_FILE_ATTRIBUTES || !(pa & FILE_ATTRIBUTE_DIRECTORY)) return;
+    snprintf(dst_dir, sizeof dst_dir, "%s\\~mods", paks_dir);
+    CreateDirectoryA(dst_dir, NULL);
+
+    snprintf(pat, sizeof pat, "%s\\*.pak", src_dir);
+    WIN32_FIND_DATAA fd;
+    HANDLE hf = FindFirstFileA(pat, &fd);
+    if (hf == INVALID_HANDLE_VALUE) return;
+    int copied = 0, skipped = 0;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        char sp[MAX_PATH], dp[MAX_PATH];
+        snprintf(sp, sizeof sp, "%s\\%s", src_dir, fd.cFileName);
+        snprintf(dp, sizeof dp, "%s\\%s", dst_dir, fd.cFileName);
+        WIN32_FILE_ATTRIBUTE_DATA da;
+        if (GetFileAttributesExA(dp, GetFileExInfoStandard, &da) &&
+            da.nFileSizeHigh == fd.nFileSizeHigh && da.nFileSizeLow == fd.nFileSizeLow) {
+            skipped++;
+            continue;
+        }
+        if (CopyFileA(sp, dp, FALSE)) {
+            copied++;
+            logf_("pakmods: synced %s -> Content\\Paks\\~mods\\ (%lu bytes)", fd.cFileName, (unsigned long)fd.nFileSizeLow);
+        } else {
+            logf_("pakmods: FAILED to copy %s (error %lu)", fd.cFileName, GetLastError());
+        }
+    } while (FindNextFileA(hf, &fd));
+    FindClose(hf);
+    if (copied > 0 || skipped > 0)
+        logf_("pakmods: %d synced, %d already up to date", copied, skipped);
+}
+
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved) {
     (void)reserved;
     if (reason == DLL_PROCESS_ATTACH) {
@@ -9355,6 +9406,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved) {
             DeleteFileA(kp);   // a leftover from the last run must not release the mods early
         }
         settings_apply();   // the player settings file, before the worker or any mod reads a switch
+        pakmods_sync();     // sync bundled cosmetic .pak mods into Content\Paks\~mods\ before UE4 mounts paks
         HANDLE h = CreateThread(NULL, 0, worker, NULL, 0, NULL);
         if (h) CloseHandle(h);
     }
