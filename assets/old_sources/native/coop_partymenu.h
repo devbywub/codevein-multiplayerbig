@@ -654,7 +654,7 @@ static void pm_render(HDC memdc, const pm_roster_t *r, int w_px, int h_px, float
 
             int is_sel = (ri == sel) || (mhov == vi);
             int is_ed  = g_ms_edit_active && (g_ms_edit_item == row->item_id);
-            int is_txt = (row->item_id == MS_IT_PASSWORD || row->item_id == MS_IT_DISCORD_ID);
+            int is_txt = (row->item_id == MS_IT_DISCORD_ID);
 
             if (is_ed) {
                 pm_fill_rect(g, br_sel2, 0, ry, W - 10.0f * s, rh);
@@ -1029,7 +1029,7 @@ static LRESULT CALLBACK pm_wndproc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
                     if (g_ms_edit_active && g_ms_edit_item != g_ms_rows[ri].item_id) ms_finish_edit(1);
                     InterlockedExchange(&g_ms_row_sel, ri);
                     int item = g_ms_rows[ri].item_id;
-                    if (item == MS_IT_PASSWORD || item == MS_IT_DISCORD_ID) {
+                    if (item == MS_IT_DISCORD_ID) {
                         if (g_ms_edit_active && g_ms_edit_item == item) ms_finish_edit(1);
                         else ms_begin_edit(item);
                     } else {
@@ -1387,24 +1387,24 @@ static void pm_poll(HWND game_hwnd, const uk_bind_t *kb_bind, const uk_bind_t *g
         if (sel < 0 || sel >= MS_ROW_COUNT || g_ms_rows[sel].is_hdr) return;
         int item = g_ms_rows[sel].item_id;
         if (rise & (1u << 6)) {
-            if (item == MS_IT_PASSWORD || item == MS_IT_DISCORD_ID) {
+            if (item == MS_IT_DISCORD_ID) {
                 ms_clear_text_item(item);
                 InterlockedExchange(&g_pm_dirty, 1);
             }
             return;
         }
         if (rise & (1u << 2)) {
-            if (item != MS_IT_PASSWORD && item != MS_IT_DISCORD_ID) {
+            if (item != MS_IT_DISCORD_ID) {
                 ms_step_item(&g_ms_cfg, item, -1);
                 InterlockedExchange(&g_pm_dirty, 1);
             }
         } else if (rise & (1u << 3)) {
-            if (item != MS_IT_PASSWORD && item != MS_IT_DISCORD_ID) {
+            if (item != MS_IT_DISCORD_ID) {
                 ms_step_item(&g_ms_cfg, item, +1);
                 InterlockedExchange(&g_pm_dirty, 1);
             }
         } else if (rise & (1u << 4)) {
-            if (item == MS_IT_PASSWORD || item == MS_IT_DISCORD_ID) {
+            if (item == MS_IT_DISCORD_ID) {
                 ms_begin_edit(item);
                 InterlockedExchange(&g_pm_dirty, 1);
             } else {

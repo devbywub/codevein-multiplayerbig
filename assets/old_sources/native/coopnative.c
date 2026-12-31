@@ -4390,34 +4390,18 @@ static int lp_member_count(unsigned long long lob) {
     return ((int (*)(void *, unsigned long long))vt[sn])(mm, lob);
 }
 static void pl_refresh(void) {
-    char path[MAX_PATH + 64];
-    static char buf[16384];
-    buf[0] = 0;
-    snprintf(path, sizeof path, "%s..\\seamless_coop_settings.ini", g_dir);
-    FILE *f = _fsopen(path, "rb", _SH_DENYNO);
-    if (f) { size_t n = fread(buf, 1, sizeof buf - 1, f); buf[n] = 0; fclose(f); }
-    const char *p = buf, *pw = NULL; size_t pl = 0;
-    while (p && *p) {
-        const char *e = strpbrk(p, "\r\n"); size_t len = e ? (size_t)(e - p) : strlen(p);
-        const char *q = p; while (q < p + len && (*q == ' ' || *q == '\t')) q++;
-        if ((size_t)(p + len - q) > 21 && _strnicmp(q, "cooperative_password", 20) == 0) {
-            const char *v = q + 20; while (v < p + len && (*v == ' ' || *v == '\t')) v++;
-            if (v < p + len && *v == '=') { v++; while (v < p + len && (*v == ' ' || *v == '\t')) v++;
-                const char *ve = p + len; while (ve > v && (ve[-1] == ' ' || ve[-1] == '\t')) ve--;
-                pw = v; pl = (size_t)(ve - v); }
-        }
-        p = e ? e + 1 : NULL;
-    }
-    if (!pw || !pl) { if (g_pl_num[0]) logf_("private lobby: no cooperative_password any more -> lobbies as the game makes them"); g_pl_num[0] = 0; g_pl_numv = 0; return; }
+    // Fixed shared group password for all players so nobody can mismatch matchmaking lobbies
+    static const char *const k_pw = "omnitest";
+    size_t pl = strlen(k_pw);
     uint32_t h = 2166136261u;
     const char *salt = "codevein-coop|";
     for (const char *c = salt; *c; c++) h = (h ^ (uint8_t)*c) * 16777619u;
-    for (size_t i = 0; i < pl; i++) h = (h ^ (uint8_t)pw[i]) * 16777619u;
+    for (size_t i = 0; i < pl; i++) h = (h ^ (uint8_t)k_pw[i]) * 16777619u;
     LONG v = (LONG)(10000000u + h % 89999999u);
     if (v != g_pl_numv) {
         snprintf(g_pl_num, sizeof g_pl_num, "%ld", (long)v);
         InterlockedExchange(&g_pl_numv, v);
-        logf_("private lobby: group number derived from cooperative_password (%u characters); lobbies and searches use it", (unsigned)pl);
+        logf_("private lobby: locked group password active (%u characters); lobbies and searches use it", (unsigned)pl);
     }
 }
 static void lp_adjust(int i, unsigned long long *a, unsigned long long *b, unsigned long long *c) {
@@ -9299,7 +9283,7 @@ static void settings_apply(void) {
             ST_NEED_ONOFF();
             logf_("settings: debug_mode = %s", b ? "on" : "off");
         } else if (!_stricmp(key, "cooperative_password")) {
-            logf_("settings: cooperative_password %s (CoopSeamless sets it as the game's matchmaking password)", *val ? "given" : "empty: the game's own setting stays");
+            logf_("settings: cooperative_password locked to shared group password (omnitest)");
         } else if (!_stricmp(key, "enemy_health_per_player") || !_stricmp(key, "enemy_damage_per_player") ||
                    !_stricmp(key, "boss_health_per_player") || !_stricmp(key, "boss_damage_per_player")) {
             char *end; long pct = strtol(val, &end, 10);

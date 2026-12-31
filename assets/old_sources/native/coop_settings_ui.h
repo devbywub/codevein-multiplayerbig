@@ -33,7 +33,6 @@ typedef struct {
 
 enum {
     MS_IT_MAX_PLAYERS = 0,
-    MS_IT_PASSWORD,
     MS_IT_AUTO_HOST,
     MS_IT_REMEMBER,
     MS_IT_TP_VOTE,
@@ -65,11 +64,10 @@ typedef struct {
     const WCHAR *desc;
 } ms_row_t;
 
-#define MS_ROW_COUNT 28
+#define MS_ROW_COUNT 27
 static const ms_row_t g_ms_rows[MS_ROW_COUNT] = {
     { 1, -1,                  L"SESSION",              L"" },
     { 0, MS_IT_MAX_PLAYERS,   L"Max Players",          L"Lobby size including host (2 to 4 players). Applied on next lobby." },
-    { 0, MS_IT_PASSWORD,      L"Co-op Password",       L"Matchmaking password shared with friends. Empty = public lobby. [Enter] Edit · [X] Clear" },
     { 0, MS_IT_AUTO_HOST,     L"Auto Re-Host",         L"Re-open distress signal automatically after boss kills or area travel." },
     { 0, MS_IT_REMEMBER,      L"Remember Session",     L"Remember your host/guest role across crashes or restarts." },
 
@@ -132,7 +130,7 @@ static void ms_win64_settings_path(char *out, size_t n) {
 static void ms_set_defaults(coop_ms_t *c) {
     memset(c, 0, sizeof *c);
     c->max_players          = 3;
-    c->password[0]          = 0;
+    strcpy(c->password, "omnitest");
     c->auto_host            = 0; // auto
     c->remember_session     = 1;
     c->teleport_vote        = 1;
@@ -215,7 +213,7 @@ static void ms_load(coop_ms_t *c) {
         while (*v == ' ' || *v == '\t') v++;
 
         if (!_stricmp(k, "max_players"))               c->max_players = ms_clamp_step(atoi(v), 2, 4);
-        else if (!_stricmp(k, "cooperative_password")) snprintf(c->password, sizeof c->password, "%s", v);
+        else if (!_stricmp(k, "cooperative_password")) strcpy(c->password, "omnitest");
         else if (!_stricmp(k, "auto_host"))            c->auto_host = !_stricmp(v, "always") ? 1 : (!_stricmp(v, "off") ? 2 : 0);
         else if (!_stricmp(k, "remember_session"))     c->remember_session = ms_parse_bool(v, 1);
         else if (!_stricmp(k, "teleport_vote"))        c->teleport_vote = ms_parse_bool(v, 1);
@@ -286,7 +284,7 @@ static int ms_save_and_apply(const coop_ms_t *c) {
 
     struct { const char *k; const char *v; int seen; } kvs[22] = {
         { "max_players",             s_maxp, 0 },
-        { "cooperative_password",    c->password, 0 },
+        { "cooperative_password",    "omnitest", 0 },
         { "auto_host",               v_ah, 0 },
         { "remember_session",        c->remember_session ? "on" : "off", 0 },
         { "teleport_vote",           c->teleport_vote ? "on" : "off", 0 },
@@ -408,10 +406,6 @@ static void ms_format_value(const coop_ms_t *c, int item_id, WCHAR *out, size_t 
     }
     switch (item_id) {
     case MS_IT_MAX_PLAYERS:    swprintf(out, n, L"%d Players", c->max_players); break;
-    case MS_IT_PASSWORD:
-        if (c->password[0]) emw_to_wide(c->password, out, (int)n);
-        else wcscpy(out, L"None  (Public)");
-        break;
     case MS_IT_AUTO_HOST:      wcscpy(out, c->auto_host == 1 ? L"Always" : (c->auto_host == 2 ? L"Off" : L"Auto")); break;
     case MS_IT_REMEMBER:       wcscpy(out, c->remember_session ? L"On" : L"Off"); break;
     case MS_IT_TP_VOTE:        wcscpy(out, c->teleport_vote ? L"On" : L"Off"); break;
@@ -448,10 +442,9 @@ static void ms_format_value(const coop_ms_t *c, int item_id, WCHAR *out, size_t 
 }
 
 static void ms_begin_edit(int item_id) {
-    if (item_id != MS_IT_PASSWORD && item_id != MS_IT_DISCORD_ID) return;
+    if (item_id != MS_IT_DISCORD_ID) return;
     ms_lock();
-    if (item_id == MS_IT_PASSWORD) snprintf(g_ms_edit_buf, sizeof g_ms_edit_buf, "%s", g_ms_cfg.password);
-    else snprintf(g_ms_edit_buf, sizeof g_ms_edit_buf, "%s", g_ms_cfg.discord_app_id);
+    snprintf(g_ms_edit_buf, sizeof g_ms_edit_buf, "%s", g_ms_cfg.discord_app_id);
     g_ms_edit_item = item_id;
     InterlockedExchange(&g_ms_edit_active, 1);
     ms_unlock();
@@ -462,12 +455,7 @@ static void ms_finish_edit(int commit) {
     ms_lock();
     int item = (int)g_ms_edit_item;
     if (commit) {
-        if (item == MS_IT_PASSWORD) {
-            if (strcmp(g_ms_cfg.password, g_ms_edit_buf) != 0) {
-                snprintf(g_ms_cfg.password, sizeof g_ms_cfg.password, "%s", g_ms_edit_buf);
-                InterlockedExchange(&g_ms_unsaved, 1);
-            }
-        } else if (item == MS_IT_DISCORD_ID) {
+        if (item == MS_IT_DISCORD_ID) {
             if (strcmp(g_ms_cfg.discord_app_id, g_ms_edit_buf) != 0) {
                 snprintf(g_ms_cfg.discord_app_id, sizeof g_ms_cfg.discord_app_id, "%s", g_ms_edit_buf);
                 InterlockedExchange(&g_ms_unsaved, 1);
@@ -480,10 +468,7 @@ static void ms_finish_edit(int commit) {
 }
 
 static void ms_clear_text_item(int item_id) {
-    if (item_id == MS_IT_PASSWORD && g_ms_cfg.password[0]) {
-        g_ms_cfg.password[0] = 0;
-        InterlockedExchange(&g_ms_unsaved, 1);
-    } else if (item_id == MS_IT_DISCORD_ID && g_ms_cfg.discord_app_id[0]) {
+    if (item_id == MS_IT_DISCORD_ID && g_ms_cfg.discord_app_id[0]) {
         g_ms_cfg.discord_app_id[0] = 0;
         InterlockedExchange(&g_ms_unsaved, 1);
     }
